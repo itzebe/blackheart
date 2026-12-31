@@ -227,7 +227,7 @@ class WebProbe:
                               f"allow-origin={allow_origin!r} allow-credentials={allow_creds!r}")
 
     def sql_injection(self, payload: str = "blk9c1f'") -> WebProbeResult:
-        """Error-based, then a boolean differential."""
+        """Error-based, then a boolean differential whose baseline must be stable."""
         url = with_param(self.base_url, self.param, payload)
         self._authorize()
         status, _h, body = self._get(url)
@@ -237,15 +237,32 @@ class WebProbe:
             return WebProbeResult("sql-injection", url, status > 0, status, True,
                                   "database error surfaced by a quote payload", m.group(0),
                                   body=body)
+        # The same request twice must answer the same bytes. A page that rotates a
+        # locale list, a nonce or a cache key differs between two *identical*
+        # requests, and attributing that to the payload is the false positive this
+        # probe exists not to make (measured on a live portal: alternating hreflang
+        # blocks read as a predicate differential).
+        _s, _h, repeat_body = self._get(url)
+        if repeat_body != body:
+            return WebProbeResult("sql-injection", url, status > 0, status, False,
+                                  "response is not deterministic for the same request; "
+                                  "no differential can be attributed to the payload", "",
+                                  body=repeat_body)
         true_url = with_param(self.base_url, self.param, "blk9c1f' AND '1'='1")
         false_url = with_param(self.base_url, self.param, "blk9c1f' AND '1'='2")
         _s, _h, t_body = self._get(true_url)
         _s, _h, f_body = self._get(false_url)
-        differential = t_body != f_body
+        # A difference only means something if the false payload reproduces it.
+        _s, _h, f_again = self._get(false_url)
+        differential = t_body != f_body and f_again == f_body
+        if differential:
+            detail = "true/false predicate changed the response reproducibly"
+        elif t_body != f_body:
+            detail = "the false payload did not reproduce; the difference is not attributable"
+        else:
+            detail = "no database error and no predicate differential"
         return WebProbeResult("sql-injection", url, status > 0, status, differential,
-                              "true/false predicate changed the response" if differential
-                              else "no database error and no predicate differential", "",
-                              body=f_body)
+                              detail, "", body=f_body)
 
     def ssrf(self, target: Optional[str] = None, collaborator: Optional[str] = None) -> WebProbeResult:
         """Reflected metadata signature, or a blind probe to the operator's collaborator."""

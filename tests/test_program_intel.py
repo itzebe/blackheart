@@ -339,3 +339,59 @@ def test_an_inline_scope_sentence_is_an_uncertainty_not_a_grant():
     p = _norm("## Scope\nIn scope: we pay for theft of funds\n")
     assert p.in_scope_assets() == []
     assert any("unparsed in-scope" in u.lower() for u in p.uncertainties)
+
+
+# --------------------------------------------------------------------------- #
+# An exclusion list introduced by a sentence is still an exclusion list
+# --------------------------------------------------------------------------- #
+
+_QNAP_EXCLUSIONS = """## Scope
+
+Assets in scope:
+
+https://account.qnap.com
+
+Notes
+
+This Program only accepts security issues related to QNAP products.
+
+Please do not perform DoS testing on cloud services.
+
+The following security issues will not be accepted:
+
+DoS (denial-of-service) attacks against QNAP or user servers
+Physical attacks or social engineering
+Applications maintained by third parties
+
+EOL items include:
+
+Download Station
+PPPoE
+"""
+
+
+def test_an_exclusion_list_under_the_in_scope_heading_is_not_a_scope_grant():
+    """Measured on the QNAP policy: every excluded bullet was read as an asset.
+
+    The list is introduced by a sentence under "Scope", not by an "Out of scope"
+    heading, so nothing switched the classifier and 252 entries came back in
+    scope -- including "Physical attacks or social engineering".
+    """
+    p = _norm(_QNAP_EXCLUSIONS)
+    assert "https://account.qnap.com" in p.in_scope_assets()
+    excluded = {r.class_key for r in p.class_rules if not r.eligible}
+    assert "Physical attacks or social engineering" in excluded
+    assert "Applications maintained by third parties" in excluded
+    assert any(e.asset == "Download Station" for e in p.scope
+               if "OUT_OF_SCOPE" in str(e.classification)) or \
+        "Download Station" in excluded
+    assert not any("Physical attacks" in a for a in p.in_scope_assets())
+
+
+def test_an_exclusion_list_does_not_leak_past_the_next_heading():
+    """The exclusion window closes at the next heading, so nothing is lost after it."""
+    text = _QNAP_EXCLUSIONS + "\n## Severity\n\nCritical\nHigh\n"
+    p = _norm(text)
+    assert "Critical" not in {e.asset for e in p.scope}
+    assert "https://account.qnap.com" in p.in_scope_assets()
+    assert not any("Download Station" in a for a in p.in_scope_assets())

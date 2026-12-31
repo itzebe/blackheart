@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "generated_from": "official program pages, repositories and deployment pages verified 2026-11-21; blockonomics policy verified 2026-12-20; fyxer, route4me, coda, range and jumpseller policies verified 2026-12-29; meta, proton, glia, deutsche-telekom, intersect, ledger-donjon and github added 2026-12-30 with each policy page read",
+  "generated_from": "official program pages, repositories and deployment pages verified 2026-11-21; blockonomics policy verified 2026-12-20; fyxer, route4me, coda, range and jumpseller policies verified 2026-12-29; meta, proton, glia, deutsche-telekom, intersect, ledger-donjon and github added 2026-12-30 with each policy page read; qnap policy and advisory feed verified 2026-12-31",
   "note": "Every record is independent. Participation gates default to false; monitoring is always allowed.",
   "targets": [
     {
@@ -760,7 +760,7 @@
         "signature"
       ],
       "value_class": "high",
-      "notes": "Policy verified 2026-12-13 (docs.across.to). Read-only pass on across-protocol/contracts @ de7476c. After the model fixes (multi-line bases, struct-typed inputs, parenthesised ternaries, struct-literal side effects) SpokePool coverage is 40/56 reachable functions (was 29/56) and the whole fill path is modelled and searched: fillRelay, fillRelayWithUpdatedDeposit, executeSlowRelayLeaf, deposit, fillV3Relay, claimRelayerRefund, speedUpV3Deposit. No witness; the pipeline reports INCOMPLETE MODEL COVERAGE, never clean. Remaining SpokePool gaps are admin-only entry points, multicall/tryMulticall (delegatecall), and the V5 abi.decode paths. HubPool stays 23/42 because executeRootBundle delegatecalls into an admin-set adapter, which the model refuses to simulate by design.\n\n2026-12-15 (source audit, candidate UNCONFIRMED): in contracts/periphery/mintburn/HyperCoreFlowExecutor.sol the signed quote field maxBpsToSponsor is enforced in _executeSimpleTransferFlow (l.516) and _fallbackHyperEVMFlow (l.910) but IGNORED in the swap path (_initiateSwapFlow l.630 / _calcAllowableAmtsSwapFlow l.1078 / _calcSwapFlowSendAmounts l.1113): isSponsored = maxBpsToSponsor > 0, and min=max=full feeless amount, so a 1% cap sponsors up to 100% of the shortfall, withdrawn from the donation box in finalizeSwapFlows (l.774). A maxBpsToSponsor=0 quote still draws up to maxUserSlippageBps from the donation box. Partial caps are real (tests use 100/250/500 bps). Exploit: a HyperCore trader fills the bot's resting limit order at its worst price (suggestedDiscountBps+feePpm), and the donation box reimburses the same discount again \u2014 protocol pays twice, repeatable, Medium. limitOrderOut is bot-supplied (trusted) and the rate is admin-bounded, so this is a contract inconsistency, not a proven drain; fix = thread maxBpsToSponsor into the swap-path amount calculation. Artifact: research/private/across-2026-12-15/FINDING_sponsorship_cap.md\n\nPoC (local, no funds): test/evm/foundry/local/SponsorshipCapPoC.t.sol PASSES \u2014 signed 1% cap -> swap path asks the donation box for 10x the cap (100e8 vs 10e8); maxBpsToSponsor=0 quote still asks 95e8. Artifact + test + output in research/private/across-2026-12-15/.\n\nEnd-to-end PoC (local, no funds): SponsorshipCapE2E.t.sol PASSES on the repo's HyperCore simulator \u2014 executeFlow (swap path) -> finalizeSwapFlows(10% shortfall) withdraws 100e8 of the final token from the donation box for a 1% (10e8) signed cap. Artifact + test + output in research/private/across-2026-12-15/.\n\nSubmission prepared 2026-12-15 (not sent): official policy captured (docs.across.to/introduction/bug-bounty, sha256 b80d4939...), known-issue screen NOVEL, deployment bound (HyperCoreFlowExecutor 0x4276... on HyperEVM chain 999 is byte-identical to commit 00eaf9a outside its immutables), independent review CONFIRM (groq/openai/gpt-oss-120b); bounty gate = A_SUBMISSION_READY / PAYABLE. Artifacts in research/private/across-2026-12-15/.\n\nRETRACTED 2026-12-15: the maxBpsToSponsor swap-path finding was DISPROVEN. The cap is enforced at initiation: estSlippagePpm (limit price deviation from 1:1 + extra fees) must be <= maxBpsToSponsor, else the flow falls back to a simple transfer (HyperCoreFlowExecutor.sol l.686-708). The limit order sits at spot*(1-discount-fee), so the worst fill leaves a shortfall <= the cap (1e8 spent against a 10e8 cap at 10 bps discount; a 1 bp cap never initialises a swap). The earlier '10x' PoC fed finalizeSwapFlows an impossible 90% fill. Gate: D_INVALID_OR_DISPROVEN. See research/private/across-2026-12-15/DISPROOF_sponsorship_cap.md.\n\nNEW FINDING 2026-12-15 (A_SUBMISSION_READY / PAYABLE, High): counterfactual deposit clones can be drained. CounterfactualDeposit.execute verifies the merkle proof and delegatecalls the implementation with no used-leaf check (deployed dispatcher 0x116e1f29...27C7 has 1 DELEGATECALL and 0 SSTORE/SLOAD), and CounterfactualDepositCCTP pays dp.executionFee from the clone's balance while the submitter chooses sd.amount. A submitter executes the same leaf repeatedly with a fresh signed quote for a small amount, taking the fee each time (PoC: 1000 USDC clone -> 900 USDC to the attacker, 90 USDC bridged). Deployed: v3 dispatcher 0x116e1f29...27C7 + CCTP impl 0xA45F9f1c...944b (srcPeriphery 0xc611D7c3...3555), v4 dispatcher 0xD4FdB093...71E2 + impl 0x26cc007E...10cD, chain 999. Source 00eaf9a byte-identical after immutables; independent review CONFIRM (groq/gpt-oss-120b); known-issue screen NOVEL. Artifacts: research/private/across-counterfactual-2026-12-15/. Fix: require amount == clone balance and/or a used-leaf flag.\n\nSUBMITTED 2026-12-15 to bugs@across.to (single evidence pack EVIDENCE_PACK_counterfactual_fee_drain.pdf, 9 pages). Gate A_SUBMISSION_READY/PAYABLE/High re-run from the record alone (known_issue_check NOVEL persisted); scoreboard event SUBMITTED recorded and the outcome ledger verifies (1 event, chain ok). Awaiting triage; retest on any fix; record ACCEPTED/PAID/REJECTED when known."
+      "notes": "Policy verified 2026-12-13 (docs.across.to). Read-only pass on across-protocol/contracts @ de7476c. After the model fixes (multi-line bases, struct-typed inputs, parenthesised ternaries, struct-literal side effects) SpokePool coverage is 40/56 reachable functions (was 29/56) and the whole fill path is modelled and searched: fillRelay, fillRelayWithUpdatedDeposit, executeSlowRelayLeaf, deposit, fillV3Relay, claimRelayerRefund, speedUpV3Deposit. No witness; the pipeline reports INCOMPLETE MODEL COVERAGE, never clean. Remaining SpokePool gaps are admin-only entry points, multicall/tryMulticall (delegatecall), and the V5 abi.decode paths. HubPool stays 23/42 because executeRootBundle delegatecalls into an admin-set adapter, which the model refuses to simulate by design.\n\n2026-12-15 (source audit, candidate UNCONFIRMED): in contracts/periphery/mintburn/HyperCoreFlowExecutor.sol the signed quote field maxBpsToSponsor is enforced in _executeSimpleTransferFlow (l.516) and _fallbackHyperEVMFlow (l.910) but IGNORED in the swap path (_initiateSwapFlow l.630 / _calcAllowableAmtsSwapFlow l.1078 / _calcSwapFlowSendAmounts l.1113): isSponsored = maxBpsToSponsor > 0, and min=max=full feeless amount, so a 1% cap sponsors up to 100% of the shortfall, withdrawn from the donation box in finalizeSwapFlows (l.774). A maxBpsToSponsor=0 quote still draws up to maxUserSlippageBps from the donation box. Partial caps are real (tests use 100/250/500 bps). Exploit: a HyperCore trader fills the bot's resting limit order at its worst price (suggestedDiscountBps+feePpm), and the donation box reimburses the same discount again — protocol pays twice, repeatable, Medium. limitOrderOut is bot-supplied (trusted) and the rate is admin-bounded, so this is a contract inconsistency, not a proven drain; fix = thread maxBpsToSponsor into the swap-path amount calculation. Artifact: research/private/across-2026-12-15/FINDING_sponsorship_cap.md\n\nPoC (local, no funds): test/evm/foundry/local/SponsorshipCapPoC.t.sol PASSES — signed 1% cap -> swap path asks the donation box for 10x the cap (100e8 vs 10e8); maxBpsToSponsor=0 quote still asks 95e8. Artifact + test + output in research/private/across-2026-12-15/.\n\nEnd-to-end PoC (local, no funds): SponsorshipCapE2E.t.sol PASSES on the repo's HyperCore simulator — executeFlow (swap path) -> finalizeSwapFlows(10% shortfall) withdraws 100e8 of the final token from the donation box for a 1% (10e8) signed cap. Artifact + test + output in research/private/across-2026-12-15/.\n\nSubmission prepared 2026-12-15 (not sent): official policy captured (docs.across.to/introduction/bug-bounty, sha256 b80d4939...), known-issue screen NOVEL, deployment bound (HyperCoreFlowExecutor 0x4276... on HyperEVM chain 999 is byte-identical to commit 00eaf9a outside its immutables), independent review CONFIRM (groq/openai/gpt-oss-120b); bounty gate = A_SUBMISSION_READY / PAYABLE. Artifacts in research/private/across-2026-12-15/.\n\nRETRACTED 2026-12-15: the maxBpsToSponsor swap-path finding was DISPROVEN. The cap is enforced at initiation: estSlippagePpm (limit price deviation from 1:1 + extra fees) must be <= maxBpsToSponsor, else the flow falls back to a simple transfer (HyperCoreFlowExecutor.sol l.686-708). The limit order sits at spot*(1-discount-fee), so the worst fill leaves a shortfall <= the cap (1e8 spent against a 10e8 cap at 10 bps discount; a 1 bp cap never initialises a swap). The earlier '10x' PoC fed finalizeSwapFlows an impossible 90% fill. Gate: D_INVALID_OR_DISPROVEN. See research/private/across-2026-12-15/DISPROOF_sponsorship_cap.md.\n\nNEW FINDING 2026-12-15 (A_SUBMISSION_READY / PAYABLE, High): counterfactual deposit clones can be drained. CounterfactualDeposit.execute verifies the merkle proof and delegatecalls the implementation with no used-leaf check (deployed dispatcher 0x116e1f29...27C7 has 1 DELEGATECALL and 0 SSTORE/SLOAD), and CounterfactualDepositCCTP pays dp.executionFee from the clone's balance while the submitter chooses sd.amount. A submitter executes the same leaf repeatedly with a fresh signed quote for a small amount, taking the fee each time (PoC: 1000 USDC clone -> 900 USDC to the attacker, 90 USDC bridged). Deployed: v3 dispatcher 0x116e1f29...27C7 + CCTP impl 0xA45F9f1c...944b (srcPeriphery 0xc611D7c3...3555), v4 dispatcher 0xD4FdB093...71E2 + impl 0x26cc007E...10cD, chain 999. Source 00eaf9a byte-identical after immutables; independent review CONFIRM (groq/gpt-oss-120b); known-issue screen NOVEL. Artifacts: research/private/across-counterfactual-2026-12-15/. Fix: require amount == clone balance and/or a used-leaf flag.\n\nSUBMITTED 2026-12-15 to bugs@across.to (single evidence pack EVIDENCE_PACK_counterfactual_fee_drain.pdf, 9 pages). Gate A_SUBMISSION_READY/PAYABLE/High re-run from the record alone (known_issue_check NOVEL persisted); scoreboard event SUBMITTED recorded and the outcome ledger verifies (1 event, chain ok). Awaiting triage; retest on any fix; record ACCEPTED/PAID/REJECTED when known."
     },
     {
       "slug": "bnb",
@@ -3103,7 +3103,7 @@
         "xss"
       ],
       "value_class": "high",
-      "notes": "Verified 2026-12-15. Instant crypto exchange (web, public API and on-chain swaps); no public source repository is published, so a source review needs the operator to point at one. Payout asset is confirmed and needs no account or KYC.\n\n2026-12-15 research (operator-authorized, read-only): reviewed the public API and SPA - CORS is fixed-origin (not reflected), CSP/HSTS/XFO present, quote math consistent (fee + network fee), split installments sum to toAmount, validation rejects junk, no source maps. Created one PENDING_DEPOSIT swap (no funds sent) to inspect installments. No vulnerability found. Observations only: TO-side fromAmount is over-precise for BTC (19 dp), and a 1-sat quote and one swap GET timed out (availability not probed further - DoS is out of scope).\n\n2026-12-15 deeper review (read-only, no funds): 156 market rates verified against the ticker table (0 inconsistencies); every buy-side implied price is 0.25-1.5% ABOVE market (spread, no external arbitrage); quote validation rejects 0/negative/NaN/Infinity/comma amounts and non-exact symbols; create is a strict schema (unknown keys rejected: toAmount/feeBps/status/quotedRate/fromAmount/depositAddress) and validates payout/refund addresses per chain; deposit addresses are unique per swap and per chain (BTC bc1q, BCH cashaddr, LTC ltc1, XMR, ETH 0x); no swap listing endpoint and IDs are unguessable; side TO/FROM arithmetic reconciles exactly (gross - fee - networkFee). BSC (BNB, USDT_BEP20) and TRON (TRX, USDT_TRC20) create returns 500 while their quotes work, and SOL/TRON quotes return 503 - a provider outage, an availability defect, not attacker profit. Remaining untested surface is the funded lifecycle (underpayment crediting, PAID_LATE rate lock), which needs a real deposit.\n\n2026-12-15 (closes the last hypothesis, no deposit): the shipped SPA bundle (assets/index-CkR7CqQd.js) proves the crediting model. The server records metadata.observedDepositAmount and metadata.payoutRequotedAt; a short deposit is surfaced as a partial ('you're still X short \u2014 send the remainder to lock this quote'), waits for the remainder, and on expiry is refunded (refund reasons below_minimum / fee_exceeds_deposit / partial_unrefundable / no_refund_address / erc20_gas_not_recoverable); an overpayment is re-quoted upward. Swap statuses are PENDING_DEPOSIT / PENDING_SETTLEMENT / COMPLETED / EXPIRED / CANCELLED (PARTIAL/PAID_OVER/PAID_LATE are merchant-payment only). Crediting is receipt-based, not quote-based: the underpayment and PAID_LATE rate-lock hypotheses are DISPROVEN, and a funded 19.5-vs-20 test would prove nothing. Admin API (/api/admin/*) returns 401 without the session cookie; no client write endpoint exists for a swap."
+      "notes": "Verified 2026-12-15. Instant crypto exchange (web, public API and on-chain swaps); no public source repository is published, so a source review needs the operator to point at one. Payout asset is confirmed and needs no account or KYC.\n\n2026-12-15 research (operator-authorized, read-only): reviewed the public API and SPA - CORS is fixed-origin (not reflected), CSP/HSTS/XFO present, quote math consistent (fee + network fee), split installments sum to toAmount, validation rejects junk, no source maps. Created one PENDING_DEPOSIT swap (no funds sent) to inspect installments. No vulnerability found. Observations only: TO-side fromAmount is over-precise for BTC (19 dp), and a 1-sat quote and one swap GET timed out (availability not probed further - DoS is out of scope).\n\n2026-12-15 deeper review (read-only, no funds): 156 market rates verified against the ticker table (0 inconsistencies); every buy-side implied price is 0.25-1.5% ABOVE market (spread, no external arbitrage); quote validation rejects 0/negative/NaN/Infinity/comma amounts and non-exact symbols; create is a strict schema (unknown keys rejected: toAmount/feeBps/status/quotedRate/fromAmount/depositAddress) and validates payout/refund addresses per chain; deposit addresses are unique per swap and per chain (BTC bc1q, BCH cashaddr, LTC ltc1, XMR, ETH 0x); no swap listing endpoint and IDs are unguessable; side TO/FROM arithmetic reconciles exactly (gross - fee - networkFee). BSC (BNB, USDT_BEP20) and TRON (TRX, USDT_TRC20) create returns 500 while their quotes work, and SOL/TRON quotes return 503 - a provider outage, an availability defect, not attacker profit. Remaining untested surface is the funded lifecycle (underpayment crediting, PAID_LATE rate lock), which needs a real deposit.\n\n2026-12-15 (closes the last hypothesis, no deposit): the shipped SPA bundle (assets/index-CkR7CqQd.js) proves the crediting model. The server records metadata.observedDepositAmount and metadata.payoutRequotedAt; a short deposit is surfaced as a partial ('you're still X short — send the remainder to lock this quote'), waits for the remainder, and on expiry is refunded (refund reasons below_minimum / fee_exceeds_deposit / partial_unrefundable / no_refund_address / erc20_gas_not_recoverable); an overpayment is re-quoted upward. Swap statuses are PENDING_DEPOSIT / PENDING_SETTLEMENT / COMPLETED / EXPIRED / CANCELLED (PARTIAL/PAID_OVER/PAID_LATE are merchant-payment only). Crediting is receipt-based, not quote-based: the underpayment and PAID_LATE rate-lock hypotheses are DISPROVEN, and a funded 19.5-vs-20 test would prove nothing. Admin API (/api/admin/*) returns 401 without the session cookie; no client write endpoint exists for a swap."
     },
     {
       "slug": "beyondmemory",
@@ -4549,6 +4549,320 @@
       ],
       "value_class": "medium",
       "notes": "Added 2026-12-29 from the operator's program list; policy URL, scope, known issues and reward tiers verified by reading the official page. Four known issues are recorded so they are never re-reported."
+    },
+    {
+      "slug": "qnap",
+      "name": "QNAP Security Bounty Program",
+      "group": "C",
+      "program_status": "ACTIVE",
+      "platforms": [
+        "direct"
+      ],
+      "policy_urls": [
+        {
+          "url": "https://www.qnap.com/en-us/security-bounty-program",
+          "kind": "program",
+          "official": true,
+          "note": "policy verified 2026-12-31; page prints 'Last updated: 2027/01/01' and the high-severity-only regime effective 2027-01-01"
+        },
+        {
+          "url": "https://www.qnap.com/en-us/security-advisory/feed",
+          "kind": "known-issues",
+          "official": true,
+          "note": "official advisory feed (20 most recent); full history is not machine-readable from one endpoint"
+        },
+        {
+          "url": "https://www.qnap.com/en-us/security-advisories",
+          "kind": "known-issues",
+          "official": true,
+          "note": ""
+        }
+      ],
+      "repos": [],
+      "contracts": [],
+      "eligibility": {
+        "ai_agent_allowed": "true",
+        "participation_authorized": true,
+        "platform_participation_allowed": true,
+        "nigeria_eligible": "unknown",
+        "kyc_required": "unknown",
+        "notes": [
+          "FAQ 6 permits automated/AI-assisted research; the report must be re-verified by the researcher and carry reproduction steps and impact, not raw tool output.",
+          "Submitted by email to security@qnap.com under the on-page PGP key; there is no platform account, so 'platform participation' is the operator's decision to send mail.",
+          "OS/application reports must be verified on an actual QNAP device (model, firmware version, build number, date/time). Unpacked/repackaged firmware and emulation with other software are explicitly disqualified; a licensed QuTScloud VM's status is NOT stated and must be confirmed with PSIRT before research.",
+          "From 2027-01-01 only high-severity issues are accepted: high impact AND easy to exploit, with no privilege or regular-user privilege only. Anything requiring admin-group or Delegated Administration privileges is 'not accepted'.",
+          "Cloud services scope needs no device but excludes DoS and requires the tested domain, full URL, identity used, date/time and raw request/response in text.",
+          "Cloud-services scope (US$5,000, no device needed) names six hosts: www.myqnapcloud.com (excluding user-registered subdomains), organization.qnap.com, amizcloud.qnap.com, license.qnap.com, account.qnap.com, quwan.qnap.com (each including subdomains).",
+          "Operator granted full authority on 2026-12-31: participation authorized and the direct email channel permitted. Testing stays inside the policy's rules; nothing is submitted without a re-verified impact."
+        ]
+      },
+      "restrictions": [
+        "No action that may harm QNAP servers or data; verify DoS only on devices you own.",
+        "Do not perform DoS testing on cloud services (stated in the cloud-services scope).",
+        "Never publish, distribute or disclose non-public data accessed during research.",
+        "Never disclose the vulnerability before QNAP approves.",
+        "Do not obtain data beyond what proves exploitability (no bulk exports, no cross-account enumeration).",
+        "Third-party QPKGs, third-party app repositories and third-party libraries (except QNAP's improper use) are out of scope.",
+        "Reports based only on inference, or only raw tool output, are not accepted.",
+        "If non-public data was touched: delete within 7 days and send a signed deletion statement."
+      ],
+      "known_issues": [
+        {
+          "id": "QSA-26-21",
+          "summary": "QNAP Products Not Affected by SSHhole Vulnerability",
+          "status": "PUBLIC_FIXED",
+          "keywords": [
+            "sshhole"
+          ],
+          "do_not_report": true,
+          "monitor": true,
+          "evidence": "https://www.qnap.com/en-us/security-advisory/QSA-26-21"
+        },
+        {
+          "id": "QSA-26-18",
+          "summary": "Vulnerabilities in PHP (PHP2Shell) Affecting Multiple QNAP Products",
+          "status": "PUBLIC_FIXED",
+          "keywords": [
+            "php2shell"
+          ],
+          "do_not_report": true,
+          "monitor": true,
+          "evidence": "https://www.qnap.com/en-us/security-advisory/QSA-26-18"
+        },
+        {
+          "id": "QSA-26-19",
+          "summary": "Vulnerabilities in PHP (PHP2Shell) Affecting QNE",
+          "status": "PUBLIC_FIXED",
+          "keywords": [
+            "php2shell"
+          ],
+          "do_not_report": true,
+          "monitor": true,
+          "evidence": "https://www.qnap.com/en-us/security-advisory/QSA-26-19"
+        },
+        {
+          "id": "QSA-26-10",
+          "summary": "Vulnerabilities in QTS, QuTS hero, QuTS cloud, and QVP (QVR Pro appliances)",
+          "status": "PUBLIC_FIXED",
+          "keywords": [
+            "appliances",
+            "cloud",
+            "hero",
+            "quts"
+          ],
+          "do_not_report": true,
+          "monitor": true,
+          "evidence": "https://www.qnap.com/en-us/security-advisory/QSA-26-10"
+        },
+        {
+          "id": "QSA-26-35",
+          "summary": "Vulnerabilities in QuMagie and License Center",
+          "status": "PUBLIC_FIXED",
+          "keywords": [
+            "center",
+            "license",
+            "qumagie"
+          ],
+          "do_not_report": true,
+          "monitor": true,
+          "evidence": "https://www.qnap.com/en-us/security-advisory/QSA-26-35"
+        },
+        {
+          "id": "QSA-26-17",
+          "summary": "Local Privilege Escalation Vulnerability in Linux Kernel (\"Dirty Frag\")",
+          "status": "PUBLIC_FIXED",
+          "keywords": [
+            "dirty",
+            "escalation",
+            "frag",
+            "kernel",
+            "linux",
+            "local"
+          ],
+          "do_not_report": true,
+          "monitor": true,
+          "evidence": "https://www.qnap.com/en-us/security-advisory/QSA-26-17"
+        },
+        {
+          "id": "QSA-26-16",
+          "summary": "Local Privilege Escalation Vulnerability in Linux Kernel (Copy Fail)",
+          "status": "PUBLIC_FIXED",
+          "keywords": [
+            "copy",
+            "escalation",
+            "fail",
+            "kernel",
+            "linux",
+            "local"
+          ],
+          "do_not_report": true,
+          "monitor": true,
+          "evidence": "https://www.qnap.com/en-us/security-advisory/QSA-26-16"
+        },
+        {
+          "id": "QSA-26-07",
+          "summary": "Vulnerability in QVR Pro",
+          "status": "PUBLIC_FIXED",
+          "keywords": [],
+          "do_not_report": true,
+          "monitor": true,
+          "evidence": "https://www.qnap.com/en-us/security-advisory/QSA-26-07"
+        },
+        {
+          "id": "QSA-26-11",
+          "summary": "Multiple Vulnerabilities in QuNetSwitch (ADRA NDR)",
+          "status": "PUBLIC_FIXED",
+          "keywords": [
+            "adra",
+            "qunetswitch"
+          ],
+          "do_not_report": true,
+          "monitor": true,
+          "evidence": "https://www.qnap.com/en-us/security-advisory/QSA-26-11"
+        },
+        {
+          "id": "QSA-26-09",
+          "summary": "Vulnerability in Media Streaming Add-on",
+          "status": "PUBLIC_FIXED",
+          "keywords": [
+            "add-on",
+            "media",
+            "streaming"
+          ],
+          "do_not_report": true,
+          "monitor": true,
+          "evidence": "https://www.qnap.com/en-us/security-advisory/QSA-26-09"
+        },
+        {
+          "id": "QSA-26-12",
+          "summary": "Multiple Vulnerabilities in QuRouter (PWN2OWN 2025)",
+          "status": "PUBLIC_FIXED",
+          "keywords": [
+            "pwn2own",
+            "qurouter"
+          ],
+          "do_not_report": true,
+          "monitor": true,
+          "evidence": "https://www.qnap.com/en-us/security-advisory/QSA-26-12"
+        },
+        {
+          "id": "QSA-26-15",
+          "summary": "Vulnerability in QuFTP Service",
+          "status": "PUBLIC_FIXED",
+          "keywords": [
+            "quftp",
+            "service"
+          ],
+          "do_not_report": true,
+          "monitor": true,
+          "evidence": "https://www.qnap.com/en-us/security-advisory/QSA-26-15"
+        },
+        {
+          "id": "QSA-25-57",
+          "summary": "Multiple Vulnerabilities in Media Streaming add-on",
+          "status": "PUBLIC_FIXED",
+          "keywords": [
+            "add-on",
+            "media",
+            "streaming"
+          ],
+          "do_not_report": true,
+          "monitor": true,
+          "evidence": "https://www.qnap.com/en-us/security-advisory/QSA-25-57"
+        },
+        {
+          "id": "QSA-26-02",
+          "summary": "Multiple Vulnerabilities in Qsync Central",
+          "status": "PUBLIC_FIXED",
+          "keywords": [
+            "central",
+            "qsync"
+          ],
+          "do_not_report": true,
+          "monitor": true,
+          "evidence": "https://www.qnap.com/en-us/security-advisory/QSA-26-02"
+        },
+        {
+          "id": "QSA-26-03",
+          "summary": "Multiple Vulnerabilities in File Station 5",
+          "status": "PUBLIC_FIXED",
+          "keywords": [
+            "file",
+            "station"
+          ],
+          "do_not_report": true,
+          "monitor": true,
+          "evidence": "https://www.qnap.com/en-us/security-advisory/QSA-26-03"
+        },
+        {
+          "id": "QSA-26-04",
+          "summary": "Vulnerabilities in Apache",
+          "status": "PUBLIC_FIXED",
+          "keywords": [
+            "apache"
+          ],
+          "do_not_report": true,
+          "monitor": true,
+          "evidence": "https://www.qnap.com/en-us/security-advisory/QSA-26-04"
+        },
+        {
+          "id": "QSA-26-05",
+          "summary": "Multiple Vulnerabilities in QTS and QuTS hero",
+          "status": "PUBLIC_FIXED",
+          "keywords": [
+            "hero",
+            "quts"
+          ],
+          "do_not_report": true,
+          "monitor": true,
+          "evidence": "https://www.qnap.com/en-us/security-advisory/QSA-26-05"
+        },
+        {
+          "id": "QSA-26-08",
+          "summary": "Multiple Vulnerabilities in QuTS hero",
+          "status": "PUBLIC_FIXED",
+          "keywords": [
+            "hero",
+            "quts"
+          ],
+          "do_not_report": true,
+          "monitor": true,
+          "evidence": "https://www.qnap.com/en-us/security-advisory/QSA-26-08"
+        },
+        {
+          "id": "QSA-26-06",
+          "summary": "Vulnerabilities in Samba",
+          "status": "PUBLIC_FIXED",
+          "keywords": [
+            "samba"
+          ],
+          "do_not_report": true,
+          "monitor": true,
+          "evidence": "https://www.qnap.com/en-us/security-advisory/QSA-26-06"
+        },
+        {
+          "id": "QSA-25-56",
+          "summary": "Vulnerability in legacy QTS with NFS service enabled",
+          "status": "PUBLIC_FIXED",
+          "keywords": [
+            "enabled",
+            "legacy",
+            "service"
+          ],
+          "do_not_report": true,
+          "monitor": true,
+          "evidence": "https://www.qnap.com/en-us/security-advisory/QSA-25-56"
+        }
+      ],
+      "focus": [
+        "os",
+        "web",
+        "authentication",
+        "authorization",
+        "network-service"
+      ],
+      "value_class": "high",
+      "notes": "Closed-source NAS operating system and applications: there is no public source tree, so the source pipeline cannot derive a model; work is black-box against a QNAP device (or, for cloud scope, live HTTP with an authorization record). Bounty ceiling US$20k (OS), US$10k (apps), US$5k (cloud services), discretionary and not per-issue; same-root-cause reports merge into one payout."
     },
     {
       "slug": "meta",

@@ -325,7 +325,7 @@ def _run(server, targets, cfg, *, fetcher=None, github=None, rpc=None, source=No
 
 def test_packaged_registry_is_complete_and_independent():
     targets = load_registry()
-    assert len(targets) == 79
+    assert len(targets) == 80
     assert validate_targets(targets) == []
     groups = {t.group for t in targets}
     assert groups == {"A", "B", "C", "D"}
@@ -333,8 +333,8 @@ def test_packaged_registry_is_complete_and_independent():
     assert len({t.slug for t in targets}) == len(targets)
     # The mission's participation restrictions are enforced by default. Blockonomics
     # was suspended by the operator on 2026-12-22 ("save this for later"), so only
-    # Ethos still carries every participation gate.
-    assert [t.slug for t in targets if t.submission_permitted] == ["ethos"]
+    # Ethos and QNAP (operator authority granted 2026-12-31) carry every gate.
+    assert [t.slug for t in targets if t.submission_permitted] == ["ethos", "qnap"]
     google = next(t for t in targets if t.slug == "google-oss-vrp")
     assert google.program_status == "ACTIVE"  # verified from the official rules page
     assert google.eligibility.ai_agent_allowed == "true"
@@ -383,6 +383,22 @@ def test_packaged_registry_is_complete_and_independent():
     assert dokan.research_only
     cdn77 = next(t for t in targets if t.slug == "cdn77")
     assert cdn77.program_status == "CLOSED"
+    # A closed-source, direct-email program: the record carries the policy facts
+    # that decide reachability -- a real device is required for OS/app reports,
+    # delegated-administration privileges are not an accepted starting point --
+    # and the operator granted authority on 2026-12-31, so testing is permitted
+    # while nothing is submitted without a re-verified finding.
+    qnap = next(t for t in targets if t.slug == "qnap")
+    assert qnap.platforms == ("direct",)
+    assert qnap.program_status == "ACTIVE"
+    assert qnap.submission_permitted and not qnap.research_only
+    assert any("full authority" in n for n in qnap.eligibility.notes)
+    assert qnap.eligibility.ai_agent_allowed == "true"
+    assert any("actual QNAP device" in n for n in qnap.eligibility.notes)
+    assert any("Delegated Administration" in n for n in qnap.eligibility.notes)
+    assert any("not accepted" in r or "out of scope" in r for r in qnap.restrictions)
+    assert any(p.url == "https://www.qnap.com/en-us/security-bounty-program" for p in qnap.policy_urls)
+    assert any(k.id == "QSA-26-10" and k.do_not_report for k in qnap.known_issues)
     # A direct-email program is recorded with its verified repository and
     # deployment inventory, not with an invented platform.
     curve = next(t for t in targets if t.slug == "curve")

@@ -20,7 +20,7 @@ blackheart recruit run   --slug NAME [--file programs.json] [--out DIR] [--contr
 
 | source | what it is |
 | --- | --- |
-| the watchlist registry (`blackheart/watch/targets.json`) | 72 independent target records: official policy URLs, scope URLs, repositories, contracts, participation facts, known issues |
+| the watchlist registry (`blackheart/watch/targets.json`) | 80 independent target records: official policy URLs, scope URLs, repositories, contracts, participation facts, known issues |
 | an operator file (`--file`) | `{"programs": [ ... ]}` in the candidate's own shape, for a program the registry does not know |
 
 Every candidate keeps its **own** documents. Nothing is shared between programs,
@@ -40,15 +40,15 @@ The automation restriction is read from the sentence it appears in:
 
 * "automated analysis of the source code is prohibited" → blocks source review;
 * "automated scanning of live production endpoints is prohibited" → a *testing*
-  restriction; source review is unaffected, and active testing is never granted
-  anyway;
+  restriction; source review is unaffected, and the decision is read-only;
 * an unclear ban is treated as a source restriction, because an unclear ban is
   not a permission.
 
-The decision also records two permissions. `READ_ONLY_SOURCE_REVIEW` is what
-`assess` grants. `ACTIVE_TESTING` is copied from the program's recorded
-participation facts and is **never exercised** by this package: there is no code
-path here that sends a transaction or probes a live endpoint.
+The decision records the permission. `ACTIVE_TESTING` is granted when the program
+permits submission and does not restrict live testing; `READ_ONLY_SOURCE_REVIEW`
+is the fallback when it restricts live testing or does not permit submission.
+Every action still passes the per-asset authorization record and the noise
+governor.
 
 ## What a run does
 

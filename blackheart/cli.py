@@ -4146,8 +4146,13 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     checks.append(("fork targets>=1", len(FORK_TARGETS) >= 1,
                    f"{len(FORK_TARGETS)} real-target harness(es)"))
     fetched = sum(1 for t in FORK_TARGETS if is_fetched(t))
-    checks.append(("fork source fetched", fetched == len(FORK_TARGETS),
-                   f"{fetched}/{len(FORK_TARGETS)} (run: blackheart fork fetch)"))
+    # The remedy has to be a command that runs: `fork fetch` requires `--target`,
+    # so printing the bare subcommand sent the operator into a usage error.
+    missing = [t.name for t in FORK_TARGETS if not is_fetched(t)]
+    fork_detail = f"{fetched}/{len(FORK_TARGETS)}"
+    if missing:
+        fork_detail += f" (run: blackheart fork fetch --target {missing[0]})"
+    checks.append(("fork source fetched", fetched == len(FORK_TARGETS), fork_detail))
 
     from .engines.solidity.base import resolve_tool
     from .readiness import check_toolchain
@@ -4206,7 +4211,8 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         except Exception as exc:  # pragma: no cover - defensive
             checks.append(("toolchain registry readable", False, str(exc)))
     else:
-        checks.append(("toolchain registry present", False, f"{reg_path} (run: tools verify)"))
+        checks.append(("toolchain registry present", False,
+                       f"{reg_path} (run: blackheart tools verify)"))
 
     payload = [{"check": c, "ok": ok, "detail": d} for c, ok, d in checks]
     if args.out:
@@ -5830,6 +5836,13 @@ def cmd_limits(args: argparse.Namespace) -> int:
     else:
         print(render_markdown())
     return 0
+
+
+def cmd_mission_integrity(args: argparse.Namespace) -> int:
+    """Delegate to the mission-integrity sub-command (persistent mission record + guard)."""
+    from .mission_integrity import main as mission_main
+
+    return mission_main(list(getattr(args, "mission_args", []) or []))
 
 
 def cmd_restrictions(args: argparse.Namespace) -> int:
@@ -17062,6 +17075,15 @@ def build_parser() -> argparse.ArgumentParser:
     rstr.add_argument("--write", metavar="PATH",
                       help="write the generated document to PATH")
     rstr.set_defaults(func=cmd_restrictions)
+
+    mi = sub.add_parser(
+        "mission-integrity",
+        help="persistent mission record and guard: objective, scope, criteria, checkpoints",
+    )
+    mi.add_argument(
+        "mission_args", nargs=argparse.REMAINDER,
+        help="start|status|guard|complete|finish|checkpoint|recover ...")
+    mi.set_defaults(func=cmd_mission_integrity)
 
     cmp = sub.add_parser(
         "completeness",

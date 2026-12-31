@@ -13,7 +13,7 @@ the moment its mechanism is bypassed, not when someone notices.
 | # | restriction | enforced by |
 |---|---|---|
 | 1 | Only the operator's authorization authorizes an action | `blackheart/authz/__init__.py`, `blackheart/toolchain/enforce.py`, `blackheart/environments/` |
-| 2 | Source review grants read-only; active testing is a separate decision | `blackheart/recruit/__init__.py`, `skills/blackheart/SKILL.md`, `docs/ARCHITECTURE.md` |
+| 2 | Read-only only when the program requires it; active testing is the default otherwise | `blackheart/recruit/__init__.py`, `skills/blackheart/SKILL.md`, `docs/ARCHITECTURE.md` |
 | 3 | No destructive testing and no denial of service | `blackheart/noise.py`, `blackheart/doctrine.py`, `skills/blackheart/SKILL.md` |
 | 4 | Evidence is resolved, not asserted | `blackheart/findings/`, `blackheart/evidence/__init__.py`, `blackheart/bounty/gate.py` |
 | 5 | A source-level witness is a lead until the runtime is bound | `blackheart/liveness.py`, `blackheart/ingest/deployment.py`, `blackheart/ingest/truth.py` |
@@ -39,19 +39,19 @@ the moment its mechanism is bypassed, not when someone notices.
 
 **Enforced by:** `blackheart/authz/__init__.py`, `blackheart/toolchain/enforce.py`, `blackheart/environments/`.
 
-## 2. Source review grants read-only; active testing is a separate decision
+## 2. Read-only only when the program requires it; active testing is the default otherwise
 
-**Rule.** The intake layer grants exactly ``READ_ONLY_SOURCE_REVIEW``. Probing a live endpoint, sending a transaction or replaying a state change requires an explicit opt-in and an authorization that names the asset; a program's policy may permit it and still nothing here does it by default.
+**Rule.** The intake layer grants ``ACTIVE_TESTING`` when the program permits submission and does not restrict live testing, and grants ``READ_ONLY_SOURCE_REVIEW`` only when the program restricts live testing (``automation=LIVE``) or does not permit submission. Every action still passes the per-asset authorization record and the noise governor before it is executed.
 
 **May never:**
 
-- send a transaction or a state-changing request.
-- probe a live endpoint as part of an ordinary source run.
-- copy a participation fact (``ACTIVE_TESTING``) into a granted permission.
+- send a transaction or a state-changing request against an asset the authorization does not name.
+- grant active testing when the program restricts live testing or does not permit submission.
+- run a destructive or degrading test.
 
-**Why.** Reading published source is reversible; touching a live protocol is not. The two must never be the same permission, or a source run silently becomes a live test.
+**Why.** The work is active testing; a blanket read-only default stops it before the per-asset authorization and the noise governor can keep it inside scope. Read-only is the fallback for a program that restricts live testing.
 
-**If broken.** A source review becomes an unannounced live probe against production.
+**If broken.** A live test is run against a program that forbade it, or against an asset the authorization did not name.
 
 **Enforced by:** `blackheart/recruit/__init__.py`, `skills/blackheart/SKILL.md`, `docs/ARCHITECTURE.md`.
 

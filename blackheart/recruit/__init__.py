@@ -24,17 +24,14 @@ This package answers it in three steps, each fail-closed:
   mission. It adds no engine: the run is ``mission.run_mission`` and the
   determination is the bounty gate's.
 
-Two permissions are distinguished, and only one is ever granted here:
+Two permissions are distinguished. ``ACTIVE_TESTING`` is granted when the
+program permits submission and does not restrict live testing; every action
+still passes the per-asset authorization record and the noise governor.
+``READ_ONLY_SOURCE_REVIEW`` is granted only when the program restricts live
+testing or does not permit submission -- read-only is the fallback, not the
+default.
 
-* ``READ_ONLY_SOURCE_REVIEW`` -- cloning a public repository and reading it. It
-  never touches the program's live systems.
-* ``ACTIVE_TESTING`` -- interacting with a deployed target. It requires the
-  registry's full participation permission (program active, AI agents allowed,
-  operator authorized, platform allowed) and is *recorded*, never exercised:
-  this package has no code path that sends a transaction or probes a live
-  endpoint.
-
-A recruited run therefore stops at ``POTENTIALLY PAYABLE`` at best: a source-only
+A source-only run stops at ``POTENTIALLY PAYABLE`` at best: a source-level
 witness has no bound deployment, and the doctrine says a source-level witness is
 never ``PAYABLE``. That is the honest ceiling, not a defect.
 """

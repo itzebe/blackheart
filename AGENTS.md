@@ -358,10 +358,11 @@ are load-bearing: an unreadable policy is `BLOCKED_POLICY`
 automated analysis *of the source* is `BLOCKED_AUTOMATION` (a ban on scanning
 *live assets* is a testing restriction and does not block source review), a
 scope with no repository is `NO_SOURCE`, and a non-HTTPS repository spec is
-refused because it would read the operator's host. `READ_ONLY_SOURCE_REVIEW` is
-the only permission it grants; `ACTIVE_TESTING` is copied from the program's
-participation facts and never exercised -- no code path here sends a transaction
-or probes a live endpoint. Measured on a live program
+refused because it would read the operator's host. `ACTIVE_TESTING` is granted
+when the program permits submission and does not restrict live testing;
+`READ_ONLY_SOURCE_REVIEW` is the fallback when it restricts live testing or does
+not permit submission. Every action still passes the per-asset authorization
+record and the noise governor. Measured on a live program
 (`whitechain-labs/bridge-contracts`, 143 files, commit `a9b7a82e`): policy read,
 9 known issues excluded, `Bridge` modelled 6 of 20 operations, certify
 `INCOMPLETE` with 34 reachable gaps, payable `UNRESOLVED` -- the honest wall,
@@ -414,6 +415,29 @@ names, so provenance is never read as availability). Acceptance bars:
 `tests/test_universal_toolsearch.py`, `tests/test_universal_runtime.py`; see
 `docs/universal/` (ten reports, each separating implemented / tested / partial /
 not implemented).
+
+## The mission outranks the work: the Mission Integrity Controller
+
+The operator's assignment is the one thing every other activity is subordinate
+to. `blackheart/mission_integrity.py` keeps a persistent, verifiable record of it
+(objective, target, authorised scope, non-goals, deliverables, acceptance
+criteria, phase, completed/outstanding work, evidence, blockers, checkpoint) and
+guards the actions that could quietly displace it.
+
+- Research that shares no token with the assignment is refused as unrelated.
+- Maintenance is a supporting operation: it needs a reason, a bounded scope and a
+  return path, and control returns to the interrupted phase. No recursive repair.
+- `selfimprove.apply(..., mission=ctl)` refuses a non-active mission and records
+  the provision as maintenance; `loop.policy.decide(..., mission=ctl)` consults
+  the guard for external actions (the default `mission=None` is unchanged).
+- `complete()` requires evidence; an empty response, a timeout or a tool failure
+  is never completion; `finish()` refuses while any criterion is unmet.
+- `recover()` restores the last verified checkpoint, not the last attempt.
+
+Operate it with `blackheart mission-integrity start|status|guard|complete|finish|checkpoint|recover`;
+see `docs/MISSION_INTEGRITY.md`. The relevance check is a token heuristic (a drift
+brake, not a semantic judge) and the digest detects a hand edit, not a host
+compromise -- both are stated in the doc.
 
 ## The operating restrictions are a floor, not a checklist
 
@@ -2945,7 +2969,7 @@ import closure).
   `tests/test_scoreboard.py`.
   See `docs/BOUNTY.md`.
 - **Hourly bounty watchtower** lives in `blackheart/watch/` and is driven by
-  `blackheart watch`. It keeps 79 independent target records (policy URLs,
+  `blackheart watch`. It keeps 80 independent target records (policy URLs,
   repositories, contracts, eligibility, restrictions, known issues) and detects
   official-policy, repository and deployed-contract changes read-only. Every
   participation gate defaults to false; a security-relevant change on a gated

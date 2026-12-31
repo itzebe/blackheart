@@ -102,6 +102,50 @@ class _SqlError(_Base):
         self.wfile.write(("<html>" + body + "</html>").encode())
 
 
+class _Rotating(_Base):
+    """The same request answered two ways: a locale list that alternates per hit.
+
+    No injection is possible here -- the body depends on the request *count*, not
+    on the query -- but a probe that compares two different payloads sees a
+    difference and would call it a predicate differential.
+    """
+
+    def do_GET(self):
+        self.server.hits = getattr(self.server, "hits", 0) + 1
+        body = ("<html><link rel='alternate' hreflang='da'><html>ok</html>"
+                if self.server.hits % 2 else
+                "<html><link rel='alternate' hreflang='sv'><html>ok</html>")
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html")
+        self.end_headers()
+        self.wfile.write(body.encode())
+
+
+class _FlakyDifferential(_Base):
+    """Stable baseline, but the difference never reproduces (a per-request nonce)."""
+
+    def do_GET(self):
+        self.server.hits = getattr(self.server, "hits", 0) + 1
+        nonce = "x" * self.server.hits
+        body = f"<html>{nonce}</html>" if self.server.hits > 2 else "<html></html>"
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html")
+        self.end_headers()
+        self.wfile.write(body.encode())
+
+
+class _BooleanSql(_Base):
+    """A real boolean differential: only the false predicate changes the body."""
+
+    def do_GET(self):
+        q = self._q()
+        body = "<html>zero rows</html>" if "'1'='2" in q else "<html>one row</html>"
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html")
+        self.end_headers()
+        self.wfile.write(body.encode())
+
+
 class _Ssrf(_Base):
     def do_GET(self):
         q = self._q()
@@ -133,6 +177,32 @@ def test_sql_injection_and_ssrf_fire():
     try:
         r = {x.kind: x for x in WebProbe(_record(base), base, allow_private=True).probe_all()}
         assert r["ssrf"].finding is True
+    finally:
+        server.shutdown()
+
+
+def test_sql_injection_needs_a_stable_baseline_and_a_reproducible_difference():
+    """A page that answers the same request two ways cannot attribute a difference."""
+    server, base = _serve(_Rotating)
+    try:
+        r = {x.kind: x for x in WebProbe(_record(base), base, allow_private=True).probe_all()}
+        assert r["sql-injection"].finding is False
+        assert "deterministic" in r["sql-injection"].detail
+    finally:
+        server.shutdown()
+    # Stable baseline, but the difference does not reproduce: still not a finding.
+    server, base = _serve(_FlakyDifferential)
+    try:
+        r = {x.kind: x for x in WebProbe(_record(base), base, allow_private=True).probe_all()}
+        assert r["sql-injection"].finding is False
+    finally:
+        server.shutdown()
+    # The guarded twin of the false positive: a real predicate differential fires.
+    server, base = _serve(_BooleanSql)
+    try:
+        r = {x.kind: x for x in WebProbe(_record(base), base, allow_private=True).probe_all()}
+        assert r["sql-injection"].finding is True
+        assert "reproducibly" in r["sql-injection"].detail
     finally:
         server.shutdown()
 
