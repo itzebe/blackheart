@@ -760,7 +760,7 @@
         "signature"
       ],
       "value_class": "high",
-      "notes": "Policy verified 2026-12-13 (docs.across.to). Read-only pass on across-protocol/contracts @ de7476c. After the model fixes (multi-line bases, struct-typed inputs, parenthesised ternaries, struct-literal side effects) SpokePool coverage is 40/56 reachable functions (was 29/56) and the whole fill path is modelled and searched: fillRelay, fillRelayWithUpdatedDeposit, executeSlowRelayLeaf, deposit, fillV3Relay, claimRelayerRefund, speedUpV3Deposit. No witness; the pipeline reports INCOMPLETE MODEL COVERAGE, never clean. Remaining SpokePool gaps are admin-only entry points, multicall/tryMulticall (delegatecall), and the V5 abi.decode paths. HubPool stays 23/42 because executeRootBundle delegatecalls into an admin-set adapter, which the model refuses to simulate by design.\n\n2026-12-15 (source audit, candidate UNCONFIRMED): in contracts/periphery/mintburn/HyperCoreFlowExecutor.sol the signed quote field maxBpsToSponsor is enforced in _executeSimpleTransferFlow (l.516) and _fallbackHyperEVMFlow (l.910) but IGNORED in the swap path (_initiateSwapFlow l.630 / _calcAllowableAmtsSwapFlow l.1078 / _calcSwapFlowSendAmounts l.1113): isSponsored = maxBpsToSponsor > 0, and min=max=full feeless amount, so a 1% cap sponsors up to 100% of the shortfall, withdrawn from the donation box in finalizeSwapFlows (l.774). A maxBpsToSponsor=0 quote still draws up to maxUserSlippageBps from the donation box. Partial caps are real (tests use 100/250/500 bps). Exploit: a HyperCore trader fills the bot's resting limit order at its worst price (suggestedDiscountBps+feePpm), and the donation box reimburses the same discount again — protocol pays twice, repeatable, Medium. limitOrderOut is bot-supplied (trusted) and the rate is admin-bounded, so this is a contract inconsistency, not a proven drain; fix = thread maxBpsToSponsor into the swap-path amount calculation. Artifact: research/private/across-2026-12-15/FINDING_sponsorship_cap.md\n\nPoC (local, no funds): test/evm/foundry/local/SponsorshipCapPoC.t.sol PASSES — signed 1% cap -> swap path asks the donation box for 10x the cap (100e8 vs 10e8); maxBpsToSponsor=0 quote still asks 95e8. Artifact + test + output in research/private/across-2026-12-15/.\n\nEnd-to-end PoC (local, no funds): SponsorshipCapE2E.t.sol PASSES on the repo's HyperCore simulator — executeFlow (swap path) -> finalizeSwapFlows(10% shortfall) withdraws 100e8 of the final token from the donation box for a 1% (10e8) signed cap. Artifact + test + output in research/private/across-2026-12-15/.\n\nSubmission prepared 2026-12-15 (not sent): official policy captured (docs.across.to/introduction/bug-bounty, sha256 b80d4939...), known-issue screen NOVEL, deployment bound (HyperCoreFlowExecutor 0x4276... on HyperEVM chain 999 is byte-identical to commit 00eaf9a outside its immutables), independent review CONFIRM (groq/openai/gpt-oss-120b); bounty gate = A_SUBMISSION_READY / PAYABLE. Artifacts in research/private/across-2026-12-15/.\n\nRETRACTED 2026-12-15: the maxBpsToSponsor swap-path finding was DISPROVEN. The cap is enforced at initiation: estSlippagePpm (limit price deviation from 1:1 + extra fees) must be <= maxBpsToSponsor, else the flow falls back to a simple transfer (HyperCoreFlowExecutor.sol l.686-708). The limit order sits at spot*(1-discount-fee), so the worst fill leaves a shortfall <= the cap (1e8 spent against a 10e8 cap at 10 bps discount; a 1 bp cap never initialises a swap). The earlier '10x' PoC fed finalizeSwapFlows an impossible 90% fill. Gate: D_INVALID_OR_DISPROVEN. See research/private/across-2026-12-15/DISPROOF_sponsorship_cap.md.\n\nNEW FINDING 2026-12-15 (A_SUBMISSION_READY / PAYABLE, High): counterfactual deposit clones can be drained. CounterfactualDeposit.execute verifies the merkle proof and delegatecalls the implementation with no used-leaf check (deployed dispatcher 0x116e1f29...27C7 has 1 DELEGATECALL and 0 SSTORE/SLOAD), and CounterfactualDepositCCTP pays dp.executionFee from the clone's balance while the submitter chooses sd.amount. A submitter executes the same leaf repeatedly with a fresh signed quote for a small amount, taking the fee each time (PoC: 1000 USDC clone -> 900 USDC to the attacker, 90 USDC bridged). Deployed: v3 dispatcher 0x116e1f29...27C7 + CCTP impl 0xA45F9f1c...944b (srcPeriphery 0xc611D7c3...3555), v4 dispatcher 0xD4FdB093...71E2 + impl 0x26cc007E...10cD, chain 999. Source 00eaf9a byte-identical after immutables; independent review CONFIRM (groq/gpt-oss-120b); known-issue screen NOVEL. Artifacts: research/private/across-counterfactual-2026-12-15/. Fix: require amount == clone balance and/or a used-leaf flag.\n\nSUBMITTED 2026-12-15 to bugs@across.to (single evidence pack EVIDENCE_PACK_counterfactual_fee_drain.pdf, 9 pages). Gate A_SUBMISSION_READY/PAYABLE/High re-run from the record alone (known_issue_check NOVEL persisted); scoreboard event SUBMITTED recorded and the outcome ledger verifies (1 event, chain ok). Awaiting triage; retest on any fix; record ACCEPTED/PAID/REJECTED when known."
+      "notes": "Policy verified 2026-12-13 (docs.across.to). Read-only pass on across-protocol/contracts @ de7476c. After the model fixes (multi-line bases, struct-typed inputs, parenthesised ternaries, struct-literal side effects) SpokePool coverage is 40/56 reachable functions (was 29/56) and the whole fill path is modelled and searched: fillRelay, fillRelayWithUpdatedDeposit, executeSlowRelayLeaf, deposit, fillV3Relay, claimRelayerRefund, speedUpV3Deposit. No witness; the pipeline reports INCOMPLETE MODEL COVERAGE, never clean. Remaining SpokePool gaps are admin-only entry points, multicall/tryMulticall (delegatecall), and the V5 abi.decode paths. HubPool stays 23/42 because executeRootBundle delegatecalls into an admin-set adapter, which the model refuses to simulate by design.\n\n2026-12-15 (source audit, candidate UNCONFIRMED): in contracts/periphery/mintburn/HyperCoreFlowExecutor.sol the signed quote field maxBpsToSponsor is enforced in _executeSimpleTransferFlow (l.516) and _fallbackHyperEVMFlow (l.910) but IGNORED in the swap path (_initiateSwapFlow l.630 / _calcAllowableAmtsSwapFlow l.1078 / _calcSwapFlowSendAmounts l.1113): isSponsored = maxBpsToSponsor > 0, and min=max=full feeless amount, so a 1% cap sponsors up to 100% of the shortfall, withdrawn from the donation box in finalizeSwapFlows (l.774). A maxBpsToSponsor=0 quote still draws up to maxUserSlippageBps from the donation box. Partial caps are real (tests use 100/250/500 bps). Exploit: a HyperCore trader fills the bot's resting limit order at its worst price (suggestedDiscountBps+feePpm), and the donation box reimburses the same discount again \u2014 protocol pays twice, repeatable, Medium. limitOrderOut is bot-supplied (trusted) and the rate is admin-bounded, so this is a contract inconsistency, not a proven drain; fix = thread maxBpsToSponsor into the swap-path amount calculation. Artifact: research/private/across-2026-12-15/FINDING_sponsorship_cap.md\n\nPoC (local, no funds): test/evm/foundry/local/SponsorshipCapPoC.t.sol PASSES \u2014 signed 1% cap -> swap path asks the donation box for 10x the cap (100e8 vs 10e8); maxBpsToSponsor=0 quote still asks 95e8. Artifact + test + output in research/private/across-2026-12-15/.\n\nEnd-to-end PoC (local, no funds): SponsorshipCapE2E.t.sol PASSES on the repo's HyperCore simulator \u2014 executeFlow (swap path) -> finalizeSwapFlows(10% shortfall) withdraws 100e8 of the final token from the donation box for a 1% (10e8) signed cap. Artifact + test + output in research/private/across-2026-12-15/.\n\nSubmission prepared 2026-12-15 (not sent): official policy captured (docs.across.to/introduction/bug-bounty, sha256 b80d4939...), known-issue screen NOVEL, deployment bound (HyperCoreFlowExecutor 0x4276... on HyperEVM chain 999 is byte-identical to commit 00eaf9a outside its immutables), independent review CONFIRM (groq/openai/gpt-oss-120b); bounty gate = A_SUBMISSION_READY / PAYABLE. Artifacts in research/private/across-2026-12-15/.\n\nRETRACTED 2026-12-15: the maxBpsToSponsor swap-path finding was DISPROVEN. The cap is enforced at initiation: estSlippagePpm (limit price deviation from 1:1 + extra fees) must be <= maxBpsToSponsor, else the flow falls back to a simple transfer (HyperCoreFlowExecutor.sol l.686-708). The limit order sits at spot*(1-discount-fee), so the worst fill leaves a shortfall <= the cap (1e8 spent against a 10e8 cap at 10 bps discount; a 1 bp cap never initialises a swap). The earlier '10x' PoC fed finalizeSwapFlows an impossible 90% fill. Gate: D_INVALID_OR_DISPROVEN. See research/private/across-2026-12-15/DISPROOF_sponsorship_cap.md.\n\nNEW FINDING 2026-12-15 (A_SUBMISSION_READY / PAYABLE, High): counterfactual deposit clones can be drained. CounterfactualDeposit.execute verifies the merkle proof and delegatecalls the implementation with no used-leaf check (deployed dispatcher 0x116e1f29...27C7 has 1 DELEGATECALL and 0 SSTORE/SLOAD), and CounterfactualDepositCCTP pays dp.executionFee from the clone's balance while the submitter chooses sd.amount. A submitter executes the same leaf repeatedly with a fresh signed quote for a small amount, taking the fee each time (PoC: 1000 USDC clone -> 900 USDC to the attacker, 90 USDC bridged). Deployed: v3 dispatcher 0x116e1f29...27C7 + CCTP impl 0xA45F9f1c...944b (srcPeriphery 0xc611D7c3...3555), v4 dispatcher 0xD4FdB093...71E2 + impl 0x26cc007E...10cD, chain 999. Source 00eaf9a byte-identical after immutables; independent review CONFIRM (groq/gpt-oss-120b); known-issue screen NOVEL. Artifacts: research/private/across-counterfactual-2026-12-15/. Fix: require amount == clone balance and/or a used-leaf flag.\n\nSUBMITTED 2026-12-15 to bugs@across.to (single evidence pack EVIDENCE_PACK_counterfactual_fee_drain.pdf, 9 pages). Gate A_SUBMISSION_READY/PAYABLE/High re-run from the record alone (known_issue_check NOVEL persisted); scoreboard event SUBMITTED recorded and the outcome ledger verifies (1 event, chain ok). Awaiting triage; retest on any fix; record ACCEPTED/PAID/REJECTED when known."
     },
     {
       "slug": "bnb",
@@ -3103,7 +3103,7 @@
         "xss"
       ],
       "value_class": "high",
-      "notes": "Verified 2026-12-15. Instant crypto exchange (web, public API and on-chain swaps); no public source repository is published, so a source review needs the operator to point at one. Payout asset is confirmed and needs no account or KYC.\n\n2026-12-15 research (operator-authorized, read-only): reviewed the public API and SPA - CORS is fixed-origin (not reflected), CSP/HSTS/XFO present, quote math consistent (fee + network fee), split installments sum to toAmount, validation rejects junk, no source maps. Created one PENDING_DEPOSIT swap (no funds sent) to inspect installments. No vulnerability found. Observations only: TO-side fromAmount is over-precise for BTC (19 dp), and a 1-sat quote and one swap GET timed out (availability not probed further - DoS is out of scope).\n\n2026-12-15 deeper review (read-only, no funds): 156 market rates verified against the ticker table (0 inconsistencies); every buy-side implied price is 0.25-1.5% ABOVE market (spread, no external arbitrage); quote validation rejects 0/negative/NaN/Infinity/comma amounts and non-exact symbols; create is a strict schema (unknown keys rejected: toAmount/feeBps/status/quotedRate/fromAmount/depositAddress) and validates payout/refund addresses per chain; deposit addresses are unique per swap and per chain (BTC bc1q, BCH cashaddr, LTC ltc1, XMR, ETH 0x); no swap listing endpoint and IDs are unguessable; side TO/FROM arithmetic reconciles exactly (gross - fee - networkFee). BSC (BNB, USDT_BEP20) and TRON (TRX, USDT_TRC20) create returns 500 while their quotes work, and SOL/TRON quotes return 503 - a provider outage, an availability defect, not attacker profit. Remaining untested surface is the funded lifecycle (underpayment crediting, PAID_LATE rate lock), which needs a real deposit.\n\n2026-12-15 (closes the last hypothesis, no deposit): the shipped SPA bundle (assets/index-CkR7CqQd.js) proves the crediting model. The server records metadata.observedDepositAmount and metadata.payoutRequotedAt; a short deposit is surfaced as a partial ('you're still X short — send the remainder to lock this quote'), waits for the remainder, and on expiry is refunded (refund reasons below_minimum / fee_exceeds_deposit / partial_unrefundable / no_refund_address / erc20_gas_not_recoverable); an overpayment is re-quoted upward. Swap statuses are PENDING_DEPOSIT / PENDING_SETTLEMENT / COMPLETED / EXPIRED / CANCELLED (PARTIAL/PAID_OVER/PAID_LATE are merchant-payment only). Crediting is receipt-based, not quote-based: the underpayment and PAID_LATE rate-lock hypotheses are DISPROVEN, and a funded 19.5-vs-20 test would prove nothing. Admin API (/api/admin/*) returns 401 without the session cookie; no client write endpoint exists for a swap."
+      "notes": "Verified 2026-12-15. Instant crypto exchange (web, public API and on-chain swaps); no public source repository is published, so a source review needs the operator to point at one. Payout asset is confirmed and needs no account or KYC.\n\n2026-12-15 research (operator-authorized, read-only): reviewed the public API and SPA - CORS is fixed-origin (not reflected), CSP/HSTS/XFO present, quote math consistent (fee + network fee), split installments sum to toAmount, validation rejects junk, no source maps. Created one PENDING_DEPOSIT swap (no funds sent) to inspect installments. No vulnerability found. Observations only: TO-side fromAmount is over-precise for BTC (19 dp), and a 1-sat quote and one swap GET timed out (availability not probed further - DoS is out of scope).\n\n2026-12-15 deeper review (read-only, no funds): 156 market rates verified against the ticker table (0 inconsistencies); every buy-side implied price is 0.25-1.5% ABOVE market (spread, no external arbitrage); quote validation rejects 0/negative/NaN/Infinity/comma amounts and non-exact symbols; create is a strict schema (unknown keys rejected: toAmount/feeBps/status/quotedRate/fromAmount/depositAddress) and validates payout/refund addresses per chain; deposit addresses are unique per swap and per chain (BTC bc1q, BCH cashaddr, LTC ltc1, XMR, ETH 0x); no swap listing endpoint and IDs are unguessable; side TO/FROM arithmetic reconciles exactly (gross - fee - networkFee). BSC (BNB, USDT_BEP20) and TRON (TRX, USDT_TRC20) create returns 500 while their quotes work, and SOL/TRON quotes return 503 - a provider outage, an availability defect, not attacker profit. Remaining untested surface is the funded lifecycle (underpayment crediting, PAID_LATE rate lock), which needs a real deposit.\n\n2026-12-15 (closes the last hypothesis, no deposit): the shipped SPA bundle (assets/index-CkR7CqQd.js) proves the crediting model. The server records metadata.observedDepositAmount and metadata.payoutRequotedAt; a short deposit is surfaced as a partial ('you're still X short \u2014 send the remainder to lock this quote'), waits for the remainder, and on expiry is refunded (refund reasons below_minimum / fee_exceeds_deposit / partial_unrefundable / no_refund_address / erc20_gas_not_recoverable); an overpayment is re-quoted upward. Swap statuses are PENDING_DEPOSIT / PENDING_SETTLEMENT / COMPLETED / EXPIRED / CANCELLED (PARTIAL/PAID_OVER/PAID_LATE are merchant-payment only). Crediting is receipt-based, not quote-based: the underpayment and PAID_LATE rate-lock hypotheses are DISPROVEN, and a funded 19.5-vs-20 test would prove nothing. Admin API (/api/admin/*) returns 401 without the session cookie; no client write endpoint exists for a swap."
     },
     {
       "slug": "beyondmemory",
@@ -4988,6 +4988,285 @@
       ],
       "value_class": "medium",
       "notes": "Added 2026-12-31 from the operator's program list; policy URL, scope, excluded hosts and classes, reward tiers and disclosure terms verified by reading the official page. A published policy dated 2021 is re-read on every cycle, because a stale policy is exactly what the watchtower exists to catch. No repository or deployment is in scope, so this record is policy monitoring only. Policy text sha256 09c38451716e453c3caac90a501438bd6af103bc19f8e81fdfe002d3776ff888."
+    },
+    {
+      "slug": "cloze",
+      "name": "Cloze (Personal CRM)",
+      "group": "C",
+      "program_status": "ACTIVE",
+      "platforms": [
+        "direct"
+      ],
+      "policy_urls": [
+        {
+          "url": "https://www.cloze.com/app/legal/vulnerability-reporting",
+          "kind": "program",
+          "official": true,
+          "note": "Vulnerability Disclosure Policy: bounty, exclusions, process and disclosure terms; read 2026-12-31. The page states no 'last updated' date. The operator's abbreviated cloze.com/app/legal/vuln... is this page: cloze.com/app/legal/vulnerability was a 404 and the path was resolved from the site's own sitemap. Policy text sha256 3fa424d3a1f7c011c07dd5f0eac7916c530740ed5365b3a106292c9071f89ee5 (14340 bytes, fetched 2026-12-31T11:50Z); snapshot at research/private/programs/cloze/."
+        }
+      ],
+      "repos": [],
+      "contracts": [],
+      "eligibility": {
+        "ai_agent_allowed": "unknown",
+        "participation_authorized": false,
+        "platform_participation_allowed": false,
+        "nigeria_eligible": "unknown",
+        "kyc_required": "unknown",
+        "notes": [
+          "Bounty published by the policy: 'between $100-$300 for critical disclosures, and may award more at our discretion'. No per-severity table is published, so a Low or Medium reward is discretionary rather than a stated amount.",
+          "Reporting channel stated by the policy: security@cloze.com.",
+          "AI-agent participation is not addressed. The policy asks that no automated exploit scanners be run 'without a limited scope', so an engine is confined to one account and paced; permission stays unknown.",
+          "No known-issue corpus is published by Cloze. Under the bounty rule an absent corpus is UNVERIFIED, never 'novel', so a candidate is F_NOT_ASSESSED at the gate until the program's own issues are screened."
+        ]
+      },
+      "restrictions": [
+        "In scope (derived, because the policy states no in-scope list, only exclusions): the Cloze platform -- the web app, its API and the mobile apps -- since the policy excludes 'systems integrated with Cloze or outside the scope of the Cloze platform'.",
+        "Out of scope: physical access to offices or hardware; social engineering and phishing; denial of service or any testing that uses an inordinate amount of resources and degrades service; accounts and data you are not authorised to access (create your own users to demonstrate a cross-account issue); password cracking; data obtained from third-party sources (stealer logs, dark web, data marketplaces).",
+        "Out of scope: third-party SaaS apps that are not part of the Cloze platform (ai.cloze.com, blog.cloze.com, help.cloze.com, learn.cloze.com); rooted/jailbroken devices; malicious or third-party browser extensions; interception or decryption of secure traffic (MITM, TLS interception); really out-of-date or non-mainstream browsers.",
+        "Coordinated disclosure: acknowledge within one business day; do not post or share the issue before Cloze assesses and addresses it; the researcher must be the original source and the first reporter, must not be a minor, and must not be someone Cloze is not legally allowed to do business with.",
+        "Issues are evaluated against the Bugcrowd Vulnerability Rating Taxonomy, which is the program's own severity reference."
+      ],
+      "known_issues": [],
+      "focus": [
+        "idor",
+        "xss",
+        "auth",
+        "api"
+      ],
+      "value_class": "low",
+      "notes": "Added 2026-12-31 from the operator's program list. The policy URL, scope, exclusions and the $100-$300 critical range were verified by reading the official page; the text is snapshotted with its hash. Research only: no authorization to test is recorded, and Cloze publishes no source repository, so this is a black-box web target -- the scan/ingest/model path has nothing to read until the operator authorizes in-scope dynamic work."
+    },
+    {
+      "slug": "vcita",
+      "name": "vcita (Small Business Software)",
+      "group": "C",
+      "program_status": "ACTIVE",
+      "platforms": [
+        "direct"
+      ],
+      "policy_urls": [
+        {
+          "url": "https://www.vcita.com/legal/vulnerability-program",
+          "kind": "program",
+          "official": true,
+          "note": "Vulnerability Disclosure Program, 'Last updated May 2025': scope, exclusions, reward range, confidentiality and IP terms; read 2026-12-31. The operator's abbreviated vcita.com/legal/vulnerab... is this page (the guessed /legal/vulnerability-disclosure path was a 404). Policy text sha256 ed5ea36248bfa7ea0b71ef1b732eddfe2ea99232a075c75c784ddf999ff6c3cd (172430 bytes, fetched 2026-12-31T11:50Z); snapshot at research/private/programs/vcita/."
+        }
+      ],
+      "repos": [],
+      "contracts": [],
+      "eligibility": {
+        "ai_agent_allowed": "unknown",
+        "participation_authorized": false,
+        "platform_participation_allowed": false,
+        "nigeria_eligible": "unknown",
+        "kyc_required": "unknown",
+        "notes": [
+          "Reward range stated by the policy: 'The minimum reward amount for a validated bug submission is US$50 and the maximum ... is US$500.' No per-severity table is published; severity, impact, originality, report quality and responsiveness set the amount, at vcita's sole discretion.",
+          "Reporting channel: the JotForm embedded on the policy page (form id 251463737775064). No report address is published in the served page.",
+          "AUTOMATION BAN, verbatim: 'Do not use scanners or automated tools to find vulnerabilities. They're noisy and we may ban your IP address.' No automated engine -- scanner, crawler or probe -- may run against this target; only manual, in-scope work is permitted, and AI-agent permission stays unknown.",
+          "No known-issue corpus is published; a candidate is F_NOT_ASSESSED until the program's issues are screened.",
+          "All submissions are vcita Confidential Information and the policy assigns the Results (and a broad licence) to vcita; nothing may be disclosed without consent.",
+          "Payment may require additional verification and tax information plus a third-party payment processor; rewards unclaimed or undeliverable for six months are forfeited."
+        ]
+      },
+      "restrictions": [
+        "Eligible targets named by the policy: www.vcita.com, app.vcita.com, live.vcita.com, intandem.vcita.com, www.intandem.io. The policy also describes the surface as web applications, APIs, mobile apps, backend infrastructure and security systems, but the five named hosts are the only concrete targets it lists.",
+        "Out of scope: denial-of-service attacks; social engineering; phishing; physical security vulnerabilities; vulnerabilities publicly known or documented (except zero-day exploits); vulnerabilities reported through other channels unless explicitly authorized.",
+        "Do not attempt to gain access to another user's account or data; do not exploit a vulnerability for personal gain, access or modify user data, or disrupt the service.",
+        "Do not use scanners or automated tools to find vulnerabilities (the automation ban above); violating the policy allows exclusion from the program.",
+        "Disclosure: acknowledgement within 10-14 days, coordinated disclosure only."
+      ],
+      "known_issues": [],
+      "focus": [
+        "access-control",
+        "idor",
+        "auth"
+      ],
+      "value_class": "low",
+      "notes": "Added 2026-12-31 from the operator's program list; the URL, scope, exclusions and the $50-$500 range were verified by reading the official page. Research only. The automation ban is decisive for this tool: every BLACKHEART web engine (web-probe, web-crawl, web-scan) is excluded against vcita, so the only permitted method is a hand-written, browser-driven review under an operator authorization."
+    },
+    {
+      "slug": "cubepath",
+      "name": "CubePath (Cloud VPS / Dedicated Servers)",
+      "group": "C",
+      "program_status": "ACTIVE",
+      "platforms": [
+        "direct"
+      ],
+      "policy_urls": [
+        {
+          "url": "https://cubepath.com/security",
+          "kind": "program",
+          "official": true,
+          "note": "Security & Bug Bounty Program: scope, severity/reward table, disclosure process, rules of engagement, safe harbour and FAQ; read 2026-12-31. Policy text sha256 07bcaeb644f07a9cfff37cda401fd0ef52b696459173a4594fe5b6ed372d3d1b (414064 bytes, fetched 2026-12-31T11:50Z); snapshot at research/private/programs/cubepath/."
+        },
+        {
+          "url": "https://cubepath.com/security.md",
+          "kind": "scope",
+          "official": true,
+          "note": "Machine-readable rendering of the same policy (scope, reward table, process); read 2026-12-31 and consistent with the HTML page."
+        }
+      ],
+      "repos": [],
+      "contracts": [],
+      "eligibility": {
+        "ai_agent_allowed": "unknown",
+        "participation_authorized": false,
+        "platform_participation_allowed": false,
+        "nigeria_eligible": "unknown",
+        "kyc_required": "unknown",
+        "notes": [
+          "Reward table read from the page: Critical (CVSS 9.0-10.0) $300-$1,000; High (7.0-8.9) $75; Medium (4.0-6.9) $50; Low (0.1-3.9) $25, plus public credit with consent. Final amounts depend on impact, exploitability and report quality.",
+          "Reporting channel: the 'Report a vulnerability' form on the policy page; support@cubepath.com for a scope question. First response under 72 hours, triage and validation within ten business days.",
+          "Automation limit: 'automated scanner output without a working proof of concept' is out of scope and the rules forbid 'automated scanning that degrades our services', so an engine must be paced and every candidate needs a PoC.",
+          "No known-issue corpus is published; a candidate is F_NOT_ASSESSED until the program's issues are screened."
+        ]
+      },
+      "restrictions": [
+        "In scope: cubepath.com and all production subdomains; the customer dashboard and admin dashboard; public APIs (api.cubepath.com) and identity/SSO flows; authentication, authorization and session management; VPS/baremetal provisioning, billing and quota logic; internet-facing infrastructure operated by CubePath.",
+        "Out of scope: volumetric DoS/DDoS, brute force and load testing; automated scanner output without a working proof of concept; best-practice suggestions with no impact (missing headers, SPF/DMARC); vulnerabilities in third-party services CubePath does not operate.",
+        "Rules of engagement: provide clear steps and a PoC; test only against your own accounts and resources; keep data access to the minimum needed to demonstrate impact; do not access, modify or delete other users' data; no spam; give reasonable time to remediate before disclosure.",
+        "Safe harbour covers good-faith research that follows the policy; ask support@cubepath.com first when an activity's status is unclear."
+      ],
+      "known_issues": [],
+      "focus": [
+        "authorization",
+        "idor",
+        "ssrf",
+        "business-logic",
+        "auth"
+      ],
+      "value_class": "medium",
+      "notes": "Added 2026-12-31 from the operator's program list; every tier in the list matches the page exactly ($25/$50/$75 and $300-$1,000 critical). Research only: no authorization is recorded. Unlike the other four this is a provisioning and billing platform, so its quota, billing and authorization logic is the closest surface to the accounting and authority levers, but it publishes no source and its rules exclude unpaced scanning."
+    },
+    {
+      "slug": "aspora",
+      "name": "Aspora (Cross-border Finance)",
+      "group": "C",
+      "program_status": "ACTIVE",
+      "platforms": [
+        "direct"
+      ],
+      "policy_urls": [
+        {
+          "url": "https://www.aspora.com/report-vulnerability",
+          "kind": "program",
+          "official": true,
+          "note": "Bug Bounty Program: program at a glance, scope, severity ranking, reward bands, reporting template, response targets, coordinated disclosure, safe harbour, rules of engagement, eligibility and terms; read 2026-12-31. Policy text sha256 0b86d3d7ff1c0a094e5edb93a3d32b70379f9cfe137d0c8d3a777e7adcbe5108 (83451 bytes, fetched 2026-12-31T11:50Z); snapshot at research/private/programs/aspora/."
+        }
+      ],
+      "repos": [],
+      "contracts": [],
+      "eligibility": {
+        "ai_agent_allowed": "unknown",
+        "participation_authorized": false,
+        "platform_participation_allowed": false,
+        "nigeria_eligible": "unknown",
+        "kyc_required": "unknown",
+        "notes": [
+          "Reward bands published as the maximum payable for a single report: Critical $1,000, High $500, Medium $150, Low $50; Informational is public recognition or swag, no cash. One reward per unique root cause; first valid reporter wins; a chained issue is paid at the severity of the combined impact.",
+          "Reporting channel stated by the policy: security@aspora.com (PGP key available on request).",
+          "Eligibility: at least 18 years old (or guardian consent); not a current or former (within 12 months) Aspora employee, contractor or vendor, nor an immediate family or household member; not resident in or located in a comprehensively sanctioned country and not on any applicable sanctions or denied-parties list; first reporter; full policy compliance. Aspora cannot pay where payment would violate law.",
+          "Automation: 'automated scanning that generates high-volume traffic without prior written approval' is not authorised, and 'reports from automated tools or scanners without a demonstrated, exploitable impact' are not eligible. Reports based solely on automated output, CVSS calculators or 'theoretical' risk are excluded.",
+          "A published known-issue list exists (Section 3.4) and is recorded here as ASPORA-KI-01/02; a candidate must be screened against it before submission.",
+          "Payment is coordinated after the issue is confirmed and remediated (or a remediation plan is agreed); tax is the researcher's responsibility."
+        ]
+      },
+      "restrictions": [
+        "In scope: the official Aspora iOS and Android apps (current production release and the most recent prior release); public/backend APIs that power the apps (e.g. hosts under api.aspora.com and related production endpoints); internet-facing infrastructure Aspora operates, including DNS configuration, email authentication (SPF, DKIM, DMARC), TLS/certificate configuration and cloud assets under Aspora-owned domains.",
+        "Not named as in scope: the marketing website and anything outside those three groups. The policy asks you to email security@aspora.com before testing an asset you are unsure about.",
+        "Out of scope: any system, service or data that does not belong to Aspora, including banking partners, payment processors, exchange partners (e.g. Lulu International Exchange), KYC/identity vendors, analytics, email and cloud vendors; physical attacks; social engineering, phishing and vishing of employees, contractors, users or partners; DoS/DDoS, volumetric, brute-force and load/stress testing; automated high-volume scanning without prior written approval; attacks requiring a rooted/jailbroken device, compromised OS, an unlocked device or a user-enabled MITM position.",
+        "Excluded issue types unless chained into a concrete demonstrated impact: missing security headers (CSP/HSTS/X-Frame-Options); missing cookie flags; clickjacking with no sensitive state-changing action; self-XSS; email/SMS bombing; rate limiting on non-sensitive endpoints; missing CAPTCHA; descriptive errors, stack traces or banner/version disclosure without sensitive data; third-party library issues without a working PoC against Aspora; theoretical risk; app presence on a rooted device or lack of obfuscation; missing certificate pinning on its own; Firebase client configuration or API keys in the binary; publicly known vulnerabilities disclosed within 30 days with no reasonably available patch.",
+        "Rules of engagement: only in-scope assets; only test accounts you create; never touch or retain another person's data (stop and report if you encounter it); no DoS, destruction or automated high-volume testing; use non-destructive PoCs and the minimum action needed; never use real user funds or attempt fraudulent transactions.",
+        "Coordinated disclosure: a minimum of 90 days from the report or until a fix is deployed, whichever comes first, coordinated in advance at security@aspora.com; no disclosure to any third party at any time."
+      ],
+      "known_issues": [
+        {
+          "id": "ASPORA-KI-01",
+          "summary": "No SSL/certificate pinning in the Android app. Pointing it out is not eligible; a working PoC that uses it to intercept, read or modify real user traffic under realistic conditions (not a device the attacker already fully controls) is in scope and assessed on demonstrated impact.",
+          "status": "EXCLUDED",
+          "keywords": [
+            "certificate pinning",
+            "ssl pinning",
+            "android"
+          ],
+          "do_not_report": true,
+          "monitor": true,
+          "evidence": "https://www.aspora.com/report-vulnerability"
+        },
+        {
+          "id": "ASPORA-KI-02",
+          "summary": "Firebase is used for app configuration, not user data. Reporting that Firebase config/keys are visible in the binary or that a project exists is out of scope. In scope with a PoC: a misconfigured Firebase security rule permitting unauthorised read or write, a path exposing personal/KYC/financial data, or configuration tampering that affects users.",
+          "status": "EXCLUDED",
+          "keywords": [
+            "firebase",
+            "remote config",
+            "api key in binary"
+          ],
+          "do_not_report": true,
+          "monitor": true,
+          "evidence": "https://www.aspora.com/report-vulnerability"
+        }
+      ],
+      "focus": [
+        "idor",
+        "auth",
+        "api",
+        "mobile"
+      ],
+      "value_class": "medium",
+      "notes": "Added 2026-12-31 from the operator's program list; every band matches the page exactly (Low 50, Medium 150, High 500, Critical 1,000). One correction to the list's framing: the scope is the mobile apps plus the backend APIs plus internet-facing infrastructure -- the website is not named, so a website finding is not automatically eligible. Research only; the financial surfaces (transfers, NRI banking) make IDOR and authorization the highest-value levers, and the 90-day disclosure window plus the known-issue list bound what may be submitted."
+    },
+    {
+      "slug": "automox",
+      "name": "Automox (Endpoint Patch Management)",
+      "group": "C",
+      "program_status": "ACTIVE",
+      "platforms": [
+        "direct"
+      ],
+      "policy_urls": [
+        {
+          "url": "https://www.automox.com/security/responsible-disclosure",
+          "kind": "program",
+          "official": true,
+          "note": "Vulnerability Disclosure Program: introduction, expectations, rules of engagement, banned tools, reporting guidelines, in/out-of-scope systems, non-qualifying vulnerabilities, monetary rewards and safe harbour; read 2026-12-31. The operator's abbreviated automox.com/platform/secur... is the marketing security page; this is the program page linked from it. Policy text sha256 d12a74d7ec9ab2287832787ccdd98f6dcf796d199a9d908d6f6b4e4f03eb8928 (151682 bytes, fetched 2026-12-31T11:50Z); snapshot at research/private/programs/automox/."
+        }
+      ],
+      "repos": [],
+      "contracts": [],
+      "eligibility": {
+        "ai_agent_allowed": "unknown",
+        "participation_authorized": false,
+        "platform_participation_allowed": false,
+        "nigeria_eligible": "unknown",
+        "kyc_required": "unknown",
+        "notes": [
+          "Monetary rewards: 'Monetary rewards for qualifying findings will range from $100 to $5000', discretionary, determined by internal severity against business impact. First reporter of a unique and significantly impactful issue; must be 18+, must not reside in a country on a US sanctions list, and must report in an individual capacity.",
+          "Reporting channel: disclosures@automox.com only, for both submission and follow-up.",
+          "POC REQUIRED, and automated or AI output is not a report: 'Reports containing only reproduction steps, theoretical impact, or automated or AI-generated output without a validated working PoC are not valid submissions and will be closed as non-qualifying.'",
+          "Triage within 3 business days, remediation target 120 days; status updates are promised at 30/90/120 days by severity.",
+          "No known-issue corpus is published. The non-qualifying list is an exclusion list, recorded as restrictions; a candidate is F_NOT_ASSESSED until the program's issues are screened."
+        ]
+      },
+      "restrictions": [
+        "In scope: *.automox.com, except the enumerated out-of-scope subdomains.",
+        "Out of scope for testing: help, community, developer, discover, insiders, listen, msp, partners, security, training and university .automox.com, plus any Automox-registered domain hosted by a third party.",
+        "Rules of engagement: a working PoC is mandatory; one report per finding; never view, store, modify or destroy data you do not own; no social engineering or phishing; no DoS/DDoS or disruptive testing; test accounts only; no public discussion without express consent; no banned tools.",
+        "Banned tools named by the policy: SQLmap or similar, ffuf/wfuzz, and any tool designed to cause a denial of service. Automox also states it will prevent automated tooling that causes availability problems.",
+        "Non-qualifying without reward: DoS; verbose error pages without exploitability or sensitive data; content spoofing/text injection without an attack vector; CSV injection without demonstrated impact; clickjacking on pages with no sensitive actions; raw automated scanner output; Google Maps API keys; findings needing unlikely user interaction; password/credential-strength, length, lockout or brute-force findings; previously known vulnerable libraries without a PoC; issues only affecting outdated/unpatched browsers; non-sensitive informational disclosure; version or banner disclosure; CSP/SSL/email best-practice gaps; rate limiting on non-authentication endpoints.",
+        "Safe harbour covers research conducted in a manner consistent with the program; the policy's determination on eligibility is final."
+      ],
+      "known_issues": [],
+      "focus": [
+        "auth",
+        "idor",
+        "xss",
+        "api"
+      ],
+      "value_class": "high",
+      "notes": "Added 2026-12-31 from the operator's program list; the $100-$5,000 range matches the page. Two details the list omits and that change how the target must be worked: security.automox.com is explicitly out of scope for testing, and the policy rejects an AI-generated report without a validated working PoC -- so a submission has to be a human-verified reproduction even when an agent did the analysis. Research only; no authorization."
     }
   ]
 }
