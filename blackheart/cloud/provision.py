@@ -34,7 +34,9 @@ TOOL_BATCH = 4
 #: The whole plan's budget. Exhausting it is `INCOMPLETE`, never "ready".
 MAX_SECONDS = 3600
 #: Written on the machine's persistent home; carries the plan digest.
-MARKER_REL = ".blackheart/cloud/provisioned.json"
+#: On the machine's persistent home, not in the synced tree: a new engagement
+#: is a new directory, so a marker inside the tree would never be found again.
+MARKER_REL = "$HOME/.blackheart/cloud/provisioned.json"
 
 #: The states ``engines doctor`` reports for something that is present and at
 #: its pin. ``INSTALLED`` is the normal one; the others are kept because the
@@ -498,7 +500,7 @@ def plan_digest() -> str:
 def read_marker(runner) -> dict:
     """The marker on the machine, or {} when there is none."""
     code, _timed_out, _duration, tail = _run(
-        runner, f"cat {MARKER_REL} 2>/dev/null || true", timeout_s=60)
+        runner, f'cat "{MARKER_REL}" 2>/dev/null || true', timeout_s=60)
     if code != 0:
         return {}
     payload = _json_object(tail)
@@ -512,7 +514,7 @@ def write_marker(runner, report: ProvisionReport) -> None:
                           "engines": report.engines, "tools": report.tools})
     command = (
         f"mkdir -p {MARKER_REL.rsplit('/', 1)[0]} && "
-        f"printf '%s' {_sh_single_quote(payload)} > {MARKER_REL}"
+        f"printf '%s' {_sh_single_quote(payload)} > \"{MARKER_REL}\""
     )
     _run(runner, command, timeout_s=120)
 

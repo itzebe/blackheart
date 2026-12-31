@@ -143,6 +143,13 @@ def test_a_full_volume_is_cleaned_before_a_build():
     assert "freed 8789 MiB" in step.reason
 
 
+def test_the_marker_lives_on_the_persistent_home_not_in_the_synced_tree():
+    # A new engagement is a new directory, so a marker inside the tree would
+    # never be found again; the home persists across engagements.
+    assert P.MARKER_REL.startswith("$HOME/")
+    assert "/repo/" not in P.MARKER_REL
+
+
 def test_a_ready_machine_runs_no_install_and_reports_ready():
     runner = FakeRunner(engines={n: "OK" for n in P.engine_names()}, tools=[])
     report = P.provision_machine(runner)
