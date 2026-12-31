@@ -129,11 +129,13 @@ def test_and_short_circuits_so_a_guarded_chunk_never_reads_past_the_end():
     assert state["total"] == 0
 
 
-def test_a_convergence_while_is_guarded_not_counter_substituted():
-    """A binary search reassigns its own variable (``lo = mid + 1``). A counter
-    substitution corrupts it into ``0 = mid + 1`` -- an invalid statement that
-    silently drops the whole operation. It must be modelled as guarded
-    iterations of the body as written, and the under-approximation recorded.
+def test_a_convergence_while_is_left_alone_as_a_named_gap():
+    """A binary search reassigns its own variable (``lo = mid + 1``).
+
+    A counter substitution would corrupt it into ``0 = mid + 1``; unrolling the
+    condition to a fixed number of passes would invent a state the code only
+    reaches if the search converges inside that bound. The loop is left exactly
+    as written, so the operation is a named gap that quotes the real statement.
     """
     from blackheart.ingest.synthesize import _unroll
 
@@ -142,8 +144,6 @@ def test_a_convergence_while_is_guarded_not_counter_substituted():
     notes: list[str] = []
     out, changed = _unroll(body, frozenset(), notes)
 
-    assert changed
-    assert "lo = mid + 1" in out          # the reassignment survives
-    assert "0 = mid" not in out           # never counter-substituted
-    assert out.count("if (lo < hi)") == MAX_UNROLL
-    assert notes and "under-approximated" in notes[0]
+    assert not changed
+    assert out == body
+    assert notes == []

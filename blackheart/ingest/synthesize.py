@@ -6076,6 +6076,12 @@ def _unroll(body: str, safe_bounds: frozenset[str] = frozenset(),
         # for a ``while`` and for the ``for (uint i; i < n; ) { ... ++i; }``
         # form every gas-conscious contract writes, whose ``++i`` lives in an
         # ``unchecked`` block and would otherwise become ``++0``.
+        if kind == "while" and re.search(rf"\b{re.escape(var)}\s*(?:[-+*/]?=)", inner):
+            # A convergence loop (a binary search) reassigns its own variable
+            # (``lo = mid + 1``): a counter substitution would rewrite that into
+            # ``0 = mid + 1``, an invalid statement. Leave it untouched, so the
+            # operation is a named gap that quotes the real loop.
+            break
         inner = _strip_increment(inner, var)
         bound_text = _loop_bound(header)
         if bound_text is None:
