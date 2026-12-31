@@ -123,6 +123,10 @@ class PipelineConfig:
     project_root: str = ""
     include_paths: tuple[str, ...] = ()
     remappings: tuple[str, ...] = ()
+    #: Force solc's ``viaIR`` setting. ``None`` takes the project's own declared
+    #: setting; a verified-source tree has no manifest to declare one, and a
+    #: contract built with it does not compile without it ("Stack too deep").
+    via_ir: bool | None = None
     control_address: str = ""
     control_source: str = ""
     #: Derive the guarded twin from a proven patch when no control was supplied.
@@ -4030,7 +4034,8 @@ def _run_source_pipeline(config: PipelineConfig) -> PipelineResult:
             project_root=project_root,
             optimizer=settings.get("optimizer"),
             optimizer_runs=settings.get("optimizer_runs"),
-            via_ir=settings.get("via_ir"),
+            via_ir=(config.via_ir if config.via_ir is not None
+                    else settings.get("via_ir")),
             evm_version=str(settings.get("evm_version") or ""))
         if compiled.ok:
             contracts = _with_declaration_surfaces(

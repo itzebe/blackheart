@@ -13071,6 +13071,7 @@ def cmd_pipeline(args: argparse.Namespace) -> int:
         project_root=getattr(args, "project_root", "") or "",
         include_paths=tuple(getattr(args, "include_path", []) or ()),
         remappings=tuple(getattr(args, "remapping", []) or ()),
+        via_ir=getattr(args, "via_ir", None),
         control_source=getattr(args, "control_source", "") or "",
         control_contract=getattr(args, "control_contract", "") or "",
         derive_control=bool(getattr(args, "derive_control", False)),
@@ -20806,6 +20807,10 @@ def build_parser() -> argparse.ArgumentParser:
                     help="with --compiler-ast, an import root (repeatable)")
     pl.add_argument("--remapping", action="append", default=[],
                     help="with --compiler-ast, a solc remapping PREFIX=TARGET (repeatable)")
+    pl.add_argument(
+        "--via-ir", action=argparse.BooleanOptionalAction, default=None,
+        help="force solc's viaIR setting. A verified-source tree declares none, and a "
+             "contract built with it does not compile without it ('Stack too deep')")
     pl.add_argument("--control-source", default="",
                     help="with --source, a guarded source tree/file for the control")
     pl.add_argument("--control-contract", default="",
