@@ -4877,7 +4877,7 @@
           "url": "https://spectrocoin.com/bug-bounty.html",
           "kind": "program",
           "official": true,
-          "note": "Self-hosted program: scope, ineligibility list, reward tiers, responsible-disclosure rules and the email channel on one page; read 2026-12-31 (HTTP 200)."
+          "note": "Self-hosted program: scope, ineligibility list, reward tiers, responsible-disclosure rules, a non-prosecution clause and the email channel on one page; re-read 2026-12-31 (HTTP 200)."
         }
       ],
       "repos": [],
@@ -4894,7 +4894,12 @@
           "The policy excludes any researcher who is a resident or individual located in a country subject to international sanctions (EC, FATF, US, UN). Nigeria is not named, but residence and legal status are facts only the operator can confirm, so eligibility stays unknown rather than assumed true.",
           "KYC is not stated: the policy asks for a BTC/ETH payout address and names no identity check, so it stays unknown.",
           "AI-agent participation is not addressed; permission stays unknown, so the gate is closed.",
-          "Policy text SHA-256 at first read: 853d9594cef6710afde94271477124715f8552d6f13ecfc20c6bda902c8d019d (read 2026-12-31; a later change is a POLICY_CHANGED event, not a re-read)."
+          "Policy text SHA-256 at first read: 853d9594cef6710afde94271477124715f8552d6f13ecfc20c6bda902c8d019d (read 2026-12-31; a later change is a POLICY_CHANGED event, not a re-read).",
+          "Safe harbour is stated in substance, not by name: \"To encourage responsible disclosure, we are not going to start legal action against the researchers who point out a problem provided they do their best to follow the guidelines above.\" The first reading of this record looked for the label and missed the clause; corrected 2026-12-31.",
+          "The policy's own conditions bound any work: own account only for account-based tests, never another user's account, no data destruction or service disruption, no public disclosure, unknown/unreported bugs only.",
+          "https://spectrocoin.com/.well-known/security.txt is live (HTTP 200): Contact security@spectrocoin.com, Expires 2027-04-28, Policy and Acknowledgments both point at the bounty page.",
+          "The service restricts Nigerian residents: https://auth.spectrocoin.com/api/restricted-countries/details returns restrictedCountries = SOM, MLI, NGA, PAK, SDN (disabledCountries holds the EU states, USA, GBR and others). This is a service restriction, not a bounty-program exclusion, but it means an operator resident in Nigeria cannot open the account that account-based testing requires.",
+          "The bounty page is dynamic (Next.js build id and edge tokens change per request), so a raw HTML SHA-256 is not a stable provenance anchor: two reads of the same page gave 853d9594... and 9e986e2d.... A normalised text digest is the right anchor for this program."
         ]
       },
       "restrictions": [
