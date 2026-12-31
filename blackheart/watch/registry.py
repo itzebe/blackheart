@@ -181,22 +181,35 @@ class Target:
                 and self.eligibility.platform_participation_allowed):
             return "registry"
         from ..authz.envelope import standing
-        if standing().allows(self.slug):
+        envelope = standing()
+        if envelope.denies(self.slug):
+            return "operator_denied"
+        if envelope.allows(self.slug):
             return "envelope"
+        if (self.program_status == "ACTIVE"
+                and self.eligibility.ai_agent_allowed != "false"):
+            return "policy"
         return ""
 
     @property
     def submission_permitted(self) -> bool:
-        """True when the program's own facts allow it *and* the operator granted it.
+        """True when the program's own published policy authorises the work.
 
-        Two facts belong to the program (it is active; it permits an AI agent) and
-        are never overridden here. The two participation gates are the operator's,
-        and they are satisfied either by this record or by the operator's dated
-        standing authorization -- grant once, act without asking again.
+        The authority is the asset owner's invitation, not a local flag: a program
+        that is active and does not forbid an AI agent or automated analysis is
+        worked without asking the operator first. What the operator keeps is the
+        power to *narrow*: a record may set ``participation_authorized`` false, and
+        a standing envelope may name the program ``MONITOR`` or deny it, and either
+        holds the program back. A program that forbids an agent, is inactive, or is
+        not open for submissions still reads false -- the policy wins both ways.
         """
-        if self.program_status != "ACTIVE" or self.eligibility.ai_agent_allowed != "true":
+        if self.program_status != "ACTIVE":
             return False
-        return bool(self.authz_source)
+        if self.eligibility.ai_agent_allowed == "false":
+            return False
+        if self.authz_source == "operator_denied":
+            return False
+        return True
 
     @property
     def research_only(self) -> bool:

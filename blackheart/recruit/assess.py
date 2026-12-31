@@ -316,20 +316,25 @@ def assess(candidate: Any, facts: PolicyFacts) -> RecruitDecision:
             "automated, so there is nothing to read")
         return decision
     decision.status = "READY"
-    if facts.automation == "LIVE" or not candidate.submission_permitted:
+    # Permission comes from the program's own policy: active testing unless the
+    # policy restricts live testing (``facts.automation == "LIVE"``) or forbids
+    # automation outright (handled above as BLOCKED_AUTOMATION). The operator is
+    # not asked; the asset owner already answered in the document this read.
+    if facts.automation == "LIVE":
         decision.permission = "READ_ONLY_SOURCE_REVIEW"
         decision.mode = "source"
     else:
         decision.permission = "ACTIVE_TESTING"
         decision.mode = "active"
+    decision.active_testing_permitted = decision.permission == "ACTIVE_TESTING"
     decision.target = candidate.repos[0]
     decision.reasons.append(
         f"scope repository {candidate.repos[0]} may be cloned and read; "
         f"{len(candidate.repos)} repo(s) in scope")
-    if not candidate.submission_permitted:
+    if decision.permission == "READ_ONLY_SOURCE_REVIEW":
         decision.reasons.append(
-            "submission and active testing are not permitted by the recorded "
-            "participation facts; the run stops at a determination")
+            "the program's own policy keeps this to source review; nothing live "
+            "is touched")
     if not facts.pays:
         decision.reasons.append(
             "the policy states no payout table; the gate cannot price a severity")

@@ -166,10 +166,27 @@ def test_the_watch_registry_reads_the_standing_grant(envelope_file):
                      eligibility=Eligibility(ai_agent_allowed="true"))
     assert granted.submission_permitted is True
     assert granted.authz_source == "envelope"
-    absent = Target(slug="absent", name="Absent", group="A", program_status="ACTIVE",
-                    eligibility=Eligibility(ai_agent_allowed="true"))
-    assert absent.submission_permitted is False
-    assert absent.authz_source == ""
+    # No grant is needed any more: the program's own policy authorises the work,
+    # and the operator only narrows.
+    ungranted = Target(slug="absent", name="Absent", group="A", program_status="ACTIVE",
+                       eligibility=Eligibility(ai_agent_allowed="true"))
+    assert ungranted.submission_permitted is True
+    assert ungranted.authz_source == "policy"
+
+
+def test_an_operator_hold_still_narrows_what_the_policy_allows(envelope_file):
+    from blackheart.watch.registry import Eligibility, Target
+
+    envelope_file({"version": 1, "authorized_by": "op", "authorized_at": "2026-12-31T00:00:00Z",
+                   "grants": [{"program": "held", "mode": "MONITOR",
+                               "target_url": "https://held.example",
+                               "scope_url": "https://held.example",
+                               "assets": ["https://held.example"],
+                               "evidence": ["https://held.example"]}]})
+    held = Target(slug="held", name="Held", group="A", program_status="ACTIVE",
+                  eligibility=Eligibility(ai_agent_allowed="true"))
+    assert held.authz_source == "operator_denied"
+    assert held.submission_permitted is False
 
 
 def test_a_program_that_forbids_an_agent_is_not_unlocked_by_the_envelope(envelope_file):

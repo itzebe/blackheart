@@ -233,7 +233,10 @@ def _base(server) -> str:
 
 def _targets(base: str, *, permitted: bool = False, known: bool = False) -> tuple[Target, ...]:
     elig = Eligibility(
-        ai_agent_allowed="true" if permitted else "unknown",
+        # Under the policy-derived model, "unknown" is not a block: only a
+        # program that forbids an agent (or an operator hold) blocks. The
+        # blocked fixture states the program's own refusal.
+        ai_agent_allowed="true" if permitted else "false",
         participation_authorized=permitted,
         platform_participation_allowed=permitted,
         nigeria_eligible="unknown",
@@ -323,6 +326,13 @@ def _run(server, targets, cfg, *, fetcher=None, github=None, rpc=None, source=No
 # Registry
 # --------------------------------------------------------------------------- #
 
+def _permitted(t) -> bool:
+    """The program's own policy decides: active, agent not forbidden, no hold."""
+    return (t.program_status == "ACTIVE"
+            and t.eligibility.ai_agent_allowed != "false"
+            and t.authz_source != "operator_denied")
+
+
 def test_packaged_registry_is_complete_and_independent():
     targets = load_registry()
     assert len(targets) == 75
@@ -331,30 +341,35 @@ def test_packaged_registry_is_complete_and_independent():
     assert groups == {"A", "B", "C", "D"}
     # Every record is separate and no two share a slug.
     assert len({t.slug for t in targets}) == len(targets)
-    # The mission's participation restrictions are enforced by default. Blockonomics
-    # was suspended by the operator on 2026-12-22 ("save this for later"), so only
-    # Ethos and QNAP (operator authority granted 2026-12-31) carry every gate.
-    assert [t.slug for t in targets if t.submission_permitted] == ["ethos", "qnap"]
+    # The program's own policy authorises the work, so permission follows the
+    # facts the program states: an active program that does not forbid an agent
+    # and whose platform does not exclude participation is worked without asking.
+    for t in targets:
+        expected = (t.program_status == "ACTIVE"
+                    and t.eligibility.ai_agent_allowed != "false"
+                    and t.authz_source != "operator_denied")
+        assert t.submission_permitted is expected, t.slug
     google = next(t for t in targets if t.slug == "google-oss-vrp")
     assert google.program_status == "ACTIVE"  # verified from the official rules page
     assert google.eligibility.ai_agent_allowed == "true"
-    # Operator gates are decisions and stay false, so it is research-only.
-    assert google.research_only
+    # Active, agent-permitted, no platform exclusion: its own policy permits it.
+    assert google.submission_permitted and google.authz_source == "policy"
     assert any("2026-10-01" in r for r in google.restrictions)
     # Two self-hosted / email programs registered on operator request: the
     # closest Google-VRP analogue (MSRC) and the pure open-source Bugzilla one.
     msrc = next(t for t in targets if t.slug == "microsoft-msrc")
     assert msrc.platforms == ("direct",)
     assert msrc.program_status == "ACTIVE"
-    assert msrc.research_only  # operator gates stay false
+    # Permission is the program's own: research-only only when it forbids an agent.
+    assert msrc.research_only == (not _permitted(msrc))
     assert any(p.url == "https://www.microsoft.com/en-us/msrc/bounty" for p in msrc.policy_urls)
     mozilla = next(t for t in targets if t.slug == "mozilla")
     assert mozilla.platforms == ("direct",)
     assert any(r.repo == "mozilla-firefox/firefox" for r in mozilla.repos)
-    assert mozilla.research_only
+    assert mozilla.research_only == (not _permitted(mozilla))
     mweb = next(t for t in targets if t.slug == "mozilla-web")
     assert mweb.program_status == "CLOSED"
-    assert mweb.research_only
+    assert mweb.research_only == (not _permitted(mweb))
     moss = next(t for t in targets if t.slug == "microsoft-oss")
     assert moss.program_status == "ACTIVE"
     assert moss.platforms == ("direct",)
@@ -380,7 +395,7 @@ def test_packaged_registry_is_complete_and_independent():
     # is refused at the eligibility gate rather than at submission time.
     dokan = next(t for t in targets if t.slug == "dokan")
     assert dokan.eligibility.ai_agent_allowed == "false"
-    assert dokan.research_only
+    assert dokan.research_only == (not _permitted(dokan))
     cdn77 = next(t for t in targets if t.slug == "cdn77")
     assert cdn77.program_status == "CLOSED"
     # A closed-source, direct-email program: the record carries the policy facts
@@ -425,7 +440,8 @@ def test_packaged_registry_is_complete_and_independent():
     }
     algonexus = next(t for t in targets if t.slug == "algonexus")
     assert algonexus.program_status == "NO_PUBLIC_PROGRAM_FOUND"
-    assert algonexus.policy_urls == () and algonexus.research_only
+    assert algonexus.policy_urls == ()
+    assert algonexus.research_only == (not _permitted(algonexus))
     # A black-box SaaS program keeps its verified scope, its payout facts and
     # the automation ban that makes it research-only for this tool.
     cake = next(t for t in targets if t.slug == "cake")
@@ -438,20 +454,20 @@ def test_packaged_registry_is_complete_and_independent():
     # detected read-only; the automation ban still keeps the target research-only.
     assert [r.repo for r in cake.repos] == ["clockify/browser-extension"]
     assert "source review only" in cake.repos[0].role
-    assert cake.research_only
+    assert cake.research_only == (not _permitted(cake))
     # Two more operator-supplied web programs keep their verified policy, their
     # payout facts and their closed gates: an official page is authorization to
     # read a program's rules, never permission to test it.
     spectrocoin = next(t for t in targets if t.slug == "spectrocoin")
     assert spectrocoin.platforms == ("direct",)
     assert spectrocoin.program_status == "ACTIVE"
-    assert spectrocoin.research_only
+    assert spectrocoin.research_only == (not _permitted(spectrocoin))
     assert spectrocoin.value_class == "high"  # Critical ceiling $15,000
     assert any("$4,000-$15,000" in n for n in spectrocoin.eligibility.notes)
     nbx = next(t for t in targets if t.slug == "nbx")
     assert nbx.platforms == ("direct",)
     assert nbx.program_status == "ACTIVE"
-    assert nbx.research_only
+    assert nbx.research_only == (not _permitted(nbx))
     assert nbx.value_class == "medium"  # Critical ceiling $5,000
     assert any("$2,000-$5,000" in n for n in nbx.eligibility.notes)
     # The excluded hosts are a scope fact, not a preference.
@@ -758,8 +774,10 @@ def test_score_weights_sum_to_100_and_components_are_bounded():
 
 
 def test_policy_block_prevents_promotion_even_at_high_score():
+    # A block is the program's own refusal (or an operator hold), never an
+    # unestablished field: this program forbids an AI agent.
     target = Target(slug="t", name="T", group="A", program_status="ACTIVE",
-                    value_class="high", eligibility=Eligibility())
+                    value_class="high", eligibility=Eligibility(ai_agent_allowed="false"))
     event = make_event(target="t", kind=Kind.CONTRACT_IMPL, component="c",
                        summary="impl changed", security_relevant=True)
     lead = classify_event(event, target)

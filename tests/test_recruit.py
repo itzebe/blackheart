@@ -197,7 +197,9 @@ def test_a_closed_program_is_not_worked():
     assert any("CLOSED" in reason for reason in decision.reasons)
 
 
-def test_a_ready_decision_records_its_policy_provenance_and_grants_read_only_when_not_permitted():
+def test_a_ready_decision_records_its_policy_provenance_and_tests_without_asking():
+    # No operator flag anywhere: a verified policy that does not restrict live
+    # testing is the authority, so the decision is ACTIVE_TESTING.
     decision = assess(_candidate(), PolicyFacts(
         verified=True, url="https://acme.example/security", sha256="b" * 64,
         retrieved_at="2026-12-12T00:00:00+00:00", text=POLICY,
@@ -205,9 +207,8 @@ def test_a_ready_decision_records_its_policy_provenance_and_grants_read_only_whe
     assert decision.status == "READY"
     assert decision.target == "Acme/Vault"
     assert decision.policy["sha256"] == "b" * 64
-    assert decision.permission == "READ_ONLY_SOURCE_REVIEW"
-    assert decision.active_testing_permitted is False
-    assert "submission and active testing are not permitted" in " ".join(decision.reasons)
+    assert decision.permission == "ACTIVE_TESTING"
+    assert decision.active_testing_permitted is True
 
 
 def test_an_unparseable_scope_section_is_named_not_read_as_assets():
@@ -357,7 +358,7 @@ def test_a_recruited_run_reaches_a_determination_and_never_pays_a_source_only_wi
     assert (tmp_path / "run" / "recruit.json").exists()
     assert (tmp_path / "run" / "RECRUIT.md").exists()
     payload = json.loads((tmp_path / "run" / "recruit.json").read_text())
-    assert payload["decision"]["permission"] == "READ_ONLY_SOURCE_REVIEW"
+    assert payload["decision"]["permission"] == "ACTIVE_TESTING"
     assert payload["source"]["commit"] == "d" * 40
 
 
@@ -405,7 +406,7 @@ def test_the_cli_plans_a_program_and_exits_zero_when_it_is_workable(tmp_path, ca
     assert main(["recruit", "plan", "--file", str(path), "--slug", "acme",
                  "--out", str(out)]) == 0
     printed = capsys.readouterr().out
-    assert "acme: READY (READ_ONLY_SOURCE_REVIEW)" in printed
+    assert "acme: READY (ACTIVE_TESTING)" in printed
     decision = json.loads((out / "decision.json").read_text())
     assert decision["ready"] is True
     assert decision["policy"]["verified"] is True

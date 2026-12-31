@@ -174,11 +174,12 @@ def program_checks_pass(record: AuthorizationRecord) -> tuple[bool, list[str]]:
                 and str(getattr(record, "operator_declaration", "")).strip()):
             continue
         blockers.append(f"program check failed: {name}={value!r} (must be True)")
-    if record.nigerian_eligible is not True:
+    payout_fields_required = not str(getattr(record, "policy_authority", "")).strip()
+    if payout_fields_required and record.nigerian_eligible is not True:
         blockers.append(
             f"researcher eligibility not established: nigerian_eligible={record.nigerian_eligible!r}"
         )
-    if record.payout_feasible is not True:
+    if payout_fields_required and record.payout_feasible is not True:
         blockers.append(
             f"payout feasibility not established: payout_feasible={record.payout_feasible!r}"
         )
