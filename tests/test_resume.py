@@ -1,0 +1,37 @@
+from types import SimpleNamespace
+
+from blackheart.resume import resume_plan
+
+
+def _t(slug, permitted=True, status="ACTIVE", research_only=False, source="policy"):
+    return SimpleNamespace(slug=slug, submission_permitted=permitted, program_status=status,
+                           research_only=research_only, authz_source=source)
+
+
+def test_an_authorised_target_is_started_and_a_closed_one_is_named():
+    plan = resume_plan([_t("open"), _t("closed", permitted=False, source="program-forbidden")])
+    assert [i.slug for i in plan.start] == ["open"]
+    assert dict(plan.skipped)["closed"].startswith("the program does not permit it")
+
+
+def test_a_restricted_policy_is_started_in_source_review_mode():
+    plan = resume_plan([_t("strict", research_only=True), _t("open")])
+    assert [i.slug for i in plan.start] == ["open", "strict"]
+    assert plan.start[1].live_testing is False
+    assert plan.start[0].live_testing is True
+
+
+def test_an_inactive_program_is_not_started():
+    plan = resume_plan([_t("paused", status="PAUSED")])
+    assert plan.empty and dict(plan.skipped)["paused"] == "program status PAUSED"
+
+
+def test_nothing_authorised_is_an_empty_plan_that_says_so():
+    plan = resume_plan([_t("a", permitted=False), _t("b", permitted=False)])
+    assert plan.empty
+    assert "nothing to start" in plan.render()
+
+
+def test_the_limit_keeps_the_live_capable_targets_first():
+    plan = resume_plan([_t("z", research_only=True), _t("a"), _t("b")], limit=2)
+    assert [i.slug for i in plan.start] == ["a", "b"]
