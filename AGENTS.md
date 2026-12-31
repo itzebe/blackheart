@@ -415,6 +415,29 @@ names, so provenance is never read as availability). Acceptance bars:
 `docs/universal/` (ten reports, each separating implemented / tested / partial /
 not implemented).
 
+## The mission outranks the work: the Mission Integrity Controller
+
+The operator's assignment is the one thing every other activity is subordinate
+to. `blackheart/mission_integrity.py` keeps a persistent, verifiable record of it
+(objective, target, authorised scope, non-goals, deliverables, acceptance
+criteria, phase, completed/outstanding work, evidence, blockers, checkpoint) and
+guards the actions that could quietly displace it.
+
+- Research that shares no token with the assignment is refused as unrelated.
+- Maintenance is a supporting operation: it needs a reason, a bounded scope and a
+  return path, and control returns to the interrupted phase. No recursive repair.
+- `selfimprove.apply(..., mission=ctl)` refuses a non-active mission and records
+  the provision as maintenance; `loop.policy.decide(..., mission=ctl)` consults
+  the guard for external actions (the default `mission=None` is unchanged).
+- `complete()` requires evidence; an empty response, a timeout or a tool failure
+  is never completion; `finish()` refuses while any criterion is unmet.
+- `recover()` restores the last verified checkpoint, not the last attempt.
+
+Operate it with `blackheart mission-integrity start|status|guard|complete|finish|checkpoint|recover`;
+see `docs/MISSION_INTEGRITY.md`. The relevance check is a token heuristic (a drift
+brake, not a semantic judge) and the digest detects a hand edit, not a host
+compromise -- both are stated in the doc.
+
 ## The operating restrictions are a floor, not a checklist
 
 `blackheart/mandate.py` (`blackheart restrictions`) states the ten limits this

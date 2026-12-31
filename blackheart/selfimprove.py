@@ -27,7 +27,7 @@ import json
 import os
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Callable, Optional
+from typing import Any, Callable, Optional
 
 from . import depth, languages
 from .chainedlog import ChainedLog
@@ -253,6 +253,7 @@ def apply(
     allow_remote_installer: bool = False,
     ledger_path: str | Path | None = None,
     runner: Optional[Callable[[list[str]], tuple[int, str]]] = None,
+    mission: Optional[Any] = None,
 ) -> Report:
     """Install what is missing, scaffold what has no model, and record both."""
 
@@ -260,6 +261,15 @@ def apply(
         raise SelfImproveNotAuthorized(
             "selfimprove refuses to act without the operator's word: pass --authorized-by NAME"
         )
+
+    if mission is not None:
+        mission.enter_maintenance(
+            "selfimprove.apply",
+            reason="provision a missing engine or tool so the active mission can continue",
+            scope=[str(source)],
+            return_to=mission.record.phase,
+        )
+    return_phase = mission.record.phase if mission is not None else ""
 
     root_path = Path(root).expanduser().resolve()
     directory = _store(root_path)
@@ -407,6 +417,13 @@ def apply(
                 os.environ.pop(REMOTE_ENV, None)
             else:
                 os.environ[REMOTE_ENV] = previous_remote
+        if mission is not None:
+            mission.exit_maintenance(
+                "selfimprove.apply",
+                reason="provision a missing engine or tool so the active mission can continue",
+                scope=[str(source)],
+                return_to=return_phase,
+            )
 
     return report
 

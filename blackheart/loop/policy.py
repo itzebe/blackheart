@@ -49,6 +49,10 @@ def decide(
     authorization: Any = None,
     scope: str = "",
     allow_active_writes: bool = False,
+    mission: Any = None,
+    mission_kind: str = "research",
+    mission_reason: str = "",
+    mission_return_to: str = "",
 ) -> Decision:
     """Whether ``spec`` may run with ``args`` under the current authority."""
     if spec is None:
@@ -57,6 +61,12 @@ def decide(
     access = effective_access(spec, args)
     if access is Access.LOCAL:
         return Decision(True, f"local {spec.effect.value} tool; no external asset reached")
+
+    if mission is not None:
+        guarded = mission.guard(f"{spec.name} {args}", kind=mission_kind,
+                                reason=mission_reason, return_to=mission_return_to)
+        if not guarded.allowed:
+            return Decision(False, f"mission guard: {guarded.reason}", asset=scope.strip())
 
     asset = scope.strip() or named_asset(args)
     if not asset:
