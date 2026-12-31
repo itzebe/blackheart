@@ -58,33 +58,34 @@ registry.py  ──►  fetch.py  ──►  state.py  ──►  classify.py  �
 
 ## Watchlist coverage
 
-72 independent records, in four groups:
+74 independent records, in four groups:
 
 | group | records | meaning |
 | --- | ---: | --- |
 | A | 7 | active monitoring (Lido, Safe, Phala, Zircuit, Frax, Whitechain, Ticko) |
 | B | 17 | DeFi and Web3 |
-| C | 36 | additional programs (including web/SaaS programs read directly from their policy) |
+| C | 38 | additional programs (including web/SaaS programs read directly from their policy) |
 | D | 12 | discovery platforms (policy monitoring only) |
 
-Recorded sources: **94 policy URLs**, **50 repositories**, **64 contracts** across
+Recorded sources: **96 policy URLs**, **50 repositories**, **64 contracts** across
 8 targets (Lido 17, Ethos 21, Uniswap 7, Curve 6, Mortise 5, Safe 4, Across 3,
 Layer3 1). Eleven records have a named known-issue exclusion. Eight have **no
 public program** and say so rather than inventing one.
 
 Coverage is deliberately uneven and honest:
 
-- 64 of 72 have an official policy URL; the 8 without one carry only unofficial
+- 66 of 74 have an official policy URL; the 8 without one carry only unofficial
   listings, and the 8 records marked `NO_PUBLIC_PROGRAM_FOUND` say so rather
   than inventing a program.
-- 27 of 72 have a verified repository; 45 are named gaps.
+- 27 of 74 have a verified repository; 47 are named gaps.
 - Five web/SaaS records (Fyxer, Route4Me, Coda, Range, Jumpseller) were added on
-  2026-12-29 with their official policy read verbatim. None states that an AI
-  agent may participate, so every one keeps `ai_agent_allowed="unknown"` and
-  every participation gate closed; four of the five also exclude unverified
-  scanner output, and Fyxer states plainly that an unvalidated AI-generated
-  report will not be triaged.
-- 8 of 72 have a verified contract inventory; 64 are named gaps. A target with no
+  2026-12-29 and two more (SpectroCoin, NBX) on 2026-12-31, each with its
+  official policy read verbatim. None states that an AI agent may participate,
+  so every one keeps `ai_agent_allowed="unknown"` and every participation gate
+  closed; four of them exclude unverified scanner output outright, SpectroCoin
+  pays only for a report its own team can reproduce, and Fyxer states plainly
+  that an unvalidated AI-generated report will not be triaged.
+- 8 of 74 have a verified contract inventory; 66 are named gaps. A target with no
   recorded address is not claimed to be covered.
 
 Every record carries its own `eligibility`, `restrictions`, `known_issues`,
@@ -339,7 +340,7 @@ first observations, not changes.
 
 | # | requirement | evidence |
 | --- | --- | --- |
-| 1 | every target has an independent record | 54 records; `blackheart watch targets --write research/bounty-monitor/targets`; `tests/test_watch.py::test_packaged_registry_is_complete_and_independent` |
+| 1 | every target has an independent record | 74 records; `blackheart watch targets --write research/bounty-monitor/targets`; `tests/test_watch.py::test_packaged_registry_is_complete_and_independent` |
 | 2 | official policies and scope recorded | 63 policy URLs; snapshots under `state/snapshots/policy/`; `test_first_cycle_baselines_and_reports_failure` |
 | 3 | a real repository change is detected and deduplicated | real Spotify Backstage `HEAD moved` event in cycle 8; local test `test_repo_change_is_not_deployment_evidence`; dedupe `test_second_cycle_deduplicates_and_survives_restart` |
 | 4 | a deployed-contract observation is compared to a baseline | 32 contracts fingerprinted; 31 verified source bundles captured; Safe singleton matches the official `codeHash`; a real two-version source diff is archived (`research/bounty-monitor/evidence/2026-11-21-real-source-diff-demo.md`); `test_contract_bytecode_change_is_a_deployment_change` |

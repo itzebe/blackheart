@@ -325,7 +325,7 @@ def _run(server, targets, cfg, *, fetcher=None, github=None, rpc=None, source=No
 
 def test_packaged_registry_is_complete_and_independent():
     targets = load_registry()
-    assert len(targets) == 73
+    assert len(targets) == 75
     assert validate_targets(targets) == []
     groups = {t.group for t in targets}
     assert groups == {"A", "B", "C", "D"}
@@ -439,6 +439,23 @@ def test_packaged_registry_is_complete_and_independent():
     assert [r.repo for r in cake.repos] == ["clockify/browser-extension"]
     assert "source review only" in cake.repos[0].role
     assert cake.research_only
+    # Two more operator-supplied web programs keep their verified policy, their
+    # payout facts and their closed gates: an official page is authorization to
+    # read a program's rules, never permission to test it.
+    spectrocoin = next(t for t in targets if t.slug == "spectrocoin")
+    assert spectrocoin.platforms == ("direct",)
+    assert spectrocoin.program_status == "ACTIVE"
+    assert spectrocoin.research_only
+    assert spectrocoin.value_class == "high"  # Critical ceiling $15,000
+    assert any("$4,000-$15,000" in n for n in spectrocoin.eligibility.notes)
+    nbx = next(t for t in targets if t.slug == "nbx")
+    assert nbx.platforms == ("direct",)
+    assert nbx.program_status == "ACTIVE"
+    assert nbx.research_only
+    assert nbx.value_class == "medium"  # Critical ceiling $5,000
+    assert any("$2,000-$5,000" in n for n in nbx.eligibility.notes)
+    # The excluded hosts are a scope fact, not a preference.
+    assert any("ravn.nbx.com" in r for r in nbx.restrictions)
 
 
 def test_write_target_records_creates_one_file_per_target(tmp_path):
