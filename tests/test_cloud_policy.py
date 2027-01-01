@@ -150,10 +150,16 @@ def test_the_machine_default_is_the_declaration_unless_the_environment_names_one
 # --------------------------------------------------------------------------- #
 
 def test_a_heavy_command_is_refused_with_the_remedy(tmp_path):
+    """The remedy is the spelling that actually runs on the machine.
+
+    The machine runs the synced tree with its own ``python3`` and has no
+    ``blackheart`` console script, so ``blackheart hunt …`` there exits ``127``
+    (measured 2026-12-31); the message must name the form that works.
+    """
     declare(tmp_path, {"machine": "jonathan", "require": "when_credentialed"})
     message = P.require_cloud_execution("pipeline", CRED, start=tmp_path)
     assert message is not None
-    assert "blackheart cloud session -- blackheart pipeline" in message
+    assert "blackheart cloud session -- python3 -m blackheart pipeline" in message
     assert "BLACKHEART_ALLOW_LOCAL=1" in message
 
 
@@ -378,3 +384,18 @@ def test_a_required_machine_with_no_credential_refuses_and_names_the_credential(
     assert rc == 2
     assert "the machine is not ready (auth)" in err
     assert CREDENTIAL_ENV in err
+
+
+def test_the_session_runs_the_command_in_the_spelling_the_machine_has():
+    """``blackheart …`` has no console script there; the rewrite says it did it."""
+    from blackheart.cloud.session import remote_command
+
+    assert remote_command("blackheart hunt --source tests/fixtures/solvency") == (
+        "python3 -m blackheart hunt --source tests/fixtures/solvency",
+        "the machine has no `blackheart` console script: it runs `python3 -m blackheart`",
+    )
+    assert remote_command("blackheart version")[0] == "python3 -m blackheart version"
+    # Anything else is the operator's own command and is never touched.
+    assert remote_command("python3 -m blackheart hunt") == ("python3 -m blackheart hunt", "")
+    assert remote_command("./scripts/run.sh") == ("./scripts/run.sh", "")
+    assert remote_command("pytest tests/ -q") == ("pytest tests/ -q", "")

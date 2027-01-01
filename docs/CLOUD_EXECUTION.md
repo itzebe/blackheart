@@ -149,6 +149,10 @@ already a session.
 With the credential present, the commands that do the research work refuse to run
 locally and name the remedy (exit `2`): `pipeline`, `mission`, `hunt`, `campaign`,
 `drive`, `driver`, `crew`, `solve`, `recruit`, `autonomy`, `fuzz`, `loop`.
+The machine runs the synced tree with its own `python3` and has no
+`blackheart` console script, so the remote spelling is
+`python3 -m blackheart …`; `cloud session` rewrites a leading `blackheart`
+token and says that it did (a `blackheart …` command there exits `127`).
 Inspection stays local — `doctor`, `coverage`, `ground`, `scan`, `version`,
 `cloud policy` — because that is what a machine checks itself with.
 
@@ -157,9 +161,9 @@ $ blackheart pipeline --source tests/fixtures/token
 cloud: machine jonathan is up and verified (reused, 464 ms; instabox-jonathan Linux 6.18.60-instabox x86_64)
 cloud: this repository runs its work on the InstaBox machine
 (/…/.blackheart-cloud.json), so 'blackheart pipeline' does not run here.
-  run it there:  blackheart cloud session -- blackheart pipeline ...
+  run it there:  blackheart cloud session -- python3 -m blackheart pipeline ...
   or say so:     BLACKHEART_ALLOW_LOCAL=1 blackheart pipeline ...
-  your command:  blackheart cloud session -- blackheart pipeline --source tests/fixtures/token
+  your command:  blackheart cloud session -- python3 -m blackheart pipeline --source tests/fixtures/token
 ```
 
 The first line is the point: the machine was brought up and verified before the

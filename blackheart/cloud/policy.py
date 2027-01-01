@@ -253,7 +253,7 @@ def require_cloud_execution(
     return (
         f"cloud: this repository runs its work on the InstaBox machine{where}, "
         f"so 'blackheart {command}' does not run here.\n"
-        f"  run it there:  blackheart cloud session -- blackheart {command} ...\n"
+        f"  run it there:  blackheart cloud session -- python3 -m blackheart {command} ...\n"
         f"  or say so:     BLACKHEART_ALLOW_LOCAL=1 blackheart {command} ..."
     )
 

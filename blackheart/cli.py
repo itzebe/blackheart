@@ -11850,7 +11850,10 @@ def _exact_handoff(command: str) -> str:
     argv = sys.argv[1:]
     if argv[:1] != [command]:
         return ""
-    return f"  your command:  blackheart cloud session -- {shlex.join(['blackheart', *argv])}"
+    return (
+        "  your command:  blackheart cloud session -- "
+        f"{shlex.join(['python3', '-m', 'blackheart', *argv])}"
+    )
 
 
 def _refuse_local_work(command: str):
@@ -12180,6 +12183,11 @@ def cmd_cloud_execute(args: argparse.Namespace) -> int:
     # One argument is a shell string; several are joined into one (the API's
     # `cmd` is a single string, and the remote shell parses it).
     cmd = args.command[0] if len(args.command) == 1 else " ".join(args.command)
+    from .cloud.session import remote_command
+
+    cmd, rewrite_note = remote_command(cmd)
+    if rewrite_note:
+        print(f"# {rewrite_note}")
     try:
         res = runner.execute(cmd, timeout_seconds=args.timeout, check=False)
     except CloudError as exc:
@@ -12240,7 +12248,10 @@ def cmd_cloud_policy(args: argparse.Namespace) -> int:
     if required:
         from .cloud.policy import start_before_work
 
-        print("  heavy commands must run as: blackheart cloud session -- blackheart <command>")
+        print(
+            "  heavy commands must run as: "
+            "blackheart cloud session -- python3 -m blackheart <command>"
+        )
         print(
             "  machine brought up when work is attempted: "
             f"{'yes' if start_before_work() else 'no (BLACKHEART_START_BEFORE_WORK=0)'}"
@@ -12266,7 +12277,7 @@ def cmd_cloud_session(args: argparse.Namespace) -> int:
         return EXIT_CLOUD_FAILED
     if not args.command and not getattr(args, "status", False):
         print("cloud: a session needs a command, e.g. "
-              "blackheart cloud session -- blackheart hunt --target vulnerable",
+              "blackheart cloud session -- python3 -m blackheart hunt --target vulnerable",
               file=sys.stderr)
         return EXIT_CLOUD_FAILED
 
