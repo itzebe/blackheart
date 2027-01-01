@@ -52,6 +52,10 @@ ENV_SESSION = "BLACKHEART_CLOUD_SESSION"
 ENV_ALLOW_LOCAL = "BLACKHEART_ALLOW_LOCAL"
 #: Overrides the declaration in either direction (``1`` / ``0``).
 ENV_REQUIRE = "BLACKHEART_REQUIRE_CLOUD"
+#: ``0`` stops the local-work gate from bringing the machine up. The refusal
+#: stands either way: this switch decides whether the box is started for you,
+#: never whether the work may run here.
+ENV_START_BEFORE_WORK = "BLACKHEART_START_BEFORE_WORK"
 #: ``off`` ignores any declaration. The suite sets it: a test must not inherit
 #: the repository's machine, exactly as it must not inherit the operator's shell.
 ENV_POLICY = "BLACKHEART_CLOUD_POLICY"
@@ -69,6 +73,7 @@ HEAVY_COMMANDS = (
     "hunt",
     "campaign",
     "drive",
+    "driver",
     "crew",
     "solve",
     "recruit",
@@ -207,6 +212,18 @@ def cloud_machine_default(
     return load_policy(start, env).machine or None
 
 
+def start_before_work(env: Optional[Mapping[str, str]] = None) -> bool:
+    """May the local-work gate bring the machine up? On, unless switched off.
+
+    The repository declares that its work runs on the machine, so the machine is
+    made ready at the moment work is attempted rather than at a second command
+    the operator has to remember. Starting costs machine time, which is why the
+    switch exists -- but the switch never widens where the work may run.
+    """
+    env = env if env is not None else os.environ
+    return _flag(env.get(ENV_START_BEFORE_WORK)) is not False
+
+
 def in_cloud_session(env: Optional[Mapping[str, str]] = None) -> bool:
     env = env if env is not None else os.environ
     return _flag(env.get(ENV_SESSION)) is True
@@ -237,8 +254,7 @@ def require_cloud_execution(
         f"cloud: this repository runs its work on the InstaBox machine{where}, "
         f"so 'blackheart {command}' does not run here.\n"
         f"  run it there:  blackheart cloud session -- blackheart {command} ...\n"
-        f"  or say so:     BLACKHEART_ALLOW_LOCAL=1 blackheart {command} ...\n"
-        "  the machine must be ready first: blackheart cloud lifecycle"
+        f"  or say so:     BLACKHEART_ALLOW_LOCAL=1 blackheart {command} ..."
     )
 
 
@@ -249,6 +265,7 @@ __all__ = [
     "ENV_POLICY",
     "ENV_REQUIRE",
     "ENV_SESSION",
+    "ENV_START_BEFORE_WORK",
     "POLICY_FILE",
     "POLICY_FILES",
     "RepoCloudPolicy",
@@ -258,4 +275,5 @@ __all__ = [
     "in_cloud_session",
     "load_policy",
     "require_cloud_execution",
+    "start_before_work",
 ]

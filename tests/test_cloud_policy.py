@@ -29,6 +29,41 @@ def _the_declaration_is_visible(monkeypatch):
     monkeypatch.delenv(P.ENV_POLICY, raising=False)
 
 
+class _Barrier:
+    """A stand-in for the pre-task barrier, which talks to the InstaBox API."""
+
+    def __init__(self, identity=None, failure=None):
+        self.identity = identity
+        self.failure = failure
+        self.calls: list = []
+
+    def __call__(self, *, selector=None, task_id="", **_kwargs):
+        self.calls.append((task_id, selector))
+        if self.failure is not None:
+            raise self.failure
+        return self.identity
+
+
+def _identity(name: str = "jonathan"):
+    from blackheart.cloud.lifecycle import MachineIdentity
+
+    return MachineIdentity(
+        machine_id="m_test", name=name, state="running", host="ip-10-0-0-7",
+        kernel="Linux 6.8.0-40-generic", checked_at="2026-12-31T23:00:00Z",
+        via="start", started=True, duration_ms=22_600,
+    )
+
+
+@pytest.fixture
+def machine_up(monkeypatch):
+    """The barrier answers as a started machine, and the gate is watched."""
+    import blackheart.cloud.lifecycle as lifecycle
+
+    barrier = _Barrier(identity=_identity())
+    monkeypatch.setattr(lifecycle, "ensure_execution_environment_ready", barrier)
+    return barrier
+
+
 def declare(directory: Path, payload, *, name: str = ".blackheart-cloud.json") -> Path:
     path = directory / name
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -161,7 +196,9 @@ def test_cli_policy_reports_the_declaration(tmp_path, monkeypatch, capsys):
     assert "machine required here: yes" in out
 
 
-def test_cli_refuses_a_heavy_command_locally_and_names_the_session(tmp_path, monkeypatch, capsys):
+def test_cli_refuses_a_heavy_command_locally_and_names_the_session(
+    tmp_path, monkeypatch, capsys, machine_up
+):
     declare(tmp_path, {"machine": "jonathan", "require": "when_credentialed"})
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv(CREDENTIAL_ENV, "ibk_test_key")
@@ -172,9 +209,14 @@ def test_cli_refuses_a_heavy_command_locally_and_names_the_session(tmp_path, mon
     err = capsys.readouterr().err
     assert "runs its work on the InstaBox machine" in err
     assert "cloud session" in err
+    # The machine came up before the refusal, and never instead of it.
+    assert machine_up.calls == [("prework-pipeline", "jonathan")]
+    assert "machine jonathan is up and verified" in err
 
 
-def test_cli_lets_the_command_through_when_the_operator_says_so(tmp_path, monkeypatch, capsys):
+def test_cli_lets_the_command_through_when_the_operator_says_so(
+    tmp_path, monkeypatch, capsys, machine_up
+):
     declare(tmp_path, {"machine": "jonathan", "require": "when_credentialed"})
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv(CREDENTIAL_ENV, "ibk_test_key")
@@ -182,6 +224,8 @@ def test_cli_lets_the_command_through_when_the_operator_says_so(tmp_path, monkey
     main(["pipeline", "--source", str(tmp_path / "empty")])
     err = capsys.readouterr().err
     assert "runs its work on the InstaBox machine" not in err
+    # The operator's word is a local run: nothing is started for them.
+    assert machine_up.calls == []
 
 
 def test_the_repository_itself_declares_its_machine():
@@ -191,3 +235,146 @@ def test_the_repository_itself_declares_its_machine():
     assert policy.declared is True, "the repository must declare .blackheart-cloud.json"
     assert policy.machine, "the declaration must name the machine"
     assert policy.require == "when_credentialed"
+
+
+# --------------------------------------------------------------------------- #
+# The machine comes up before any work is done
+# --------------------------------------------------------------------------- #
+
+def test_the_declared_heavy_commands_are_exactly_the_enforced_ones():
+    """A declared heavy command that nobody gates would run locally in silence.
+
+    The list and the gate are two places, so they are compared against the
+    source: every name in ``HEAVY_COMMANDS`` must appear in a
+    ``_refuse_local_work("<name>")`` call, and every gated command must be
+    declared -- otherwise the policy describes one thing and the CLI does
+    another, which is how ``driver`` came to be gated but undeclared.
+    """
+    import ast
+
+    root = Path(__file__).resolve().parents[1]
+    tree = ast.parse((root / "blackheart" / "cli.py").read_text(encoding="utf-8"))
+    enforced = {
+        node.args[0].value
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Name)
+        and node.func.id == "_refuse_local_work"
+        and node.args
+        and isinstance(node.args[0], ast.Constant)
+        and isinstance(node.args[0].value, str)
+    }
+    declared = set(P.HEAVY_COMMANDS)
+    assert declared - enforced == set(), "declared but not gated: see HEAVY_COMMANDS"
+    assert enforced - declared == set(), "gated but not declared: add to HEAVY_COMMANDS"
+
+
+def test_start_before_work_is_on_unless_switched_off():
+    assert P.start_before_work({}) is True
+    assert P.start_before_work({P.ENV_START_BEFORE_WORK: "1"}) is True
+    assert P.start_before_work({P.ENV_START_BEFORE_WORK: "0"}) is False
+    assert P.start_before_work({P.ENV_START_BEFORE_WORK: "off"}) is False
+
+
+def test_the_gate_starts_a_stopped_machine_and_reports_what_it_did(
+    tmp_path, monkeypatch, capsys
+):
+    """The box is resumed before the refusal, so the work never waits for it."""
+    from blackheart.cloud.lifecycle import MachineIdentity
+
+    import blackheart.cloud.lifecycle as lifecycle
+
+    declare(tmp_path, {"machine": "jonathan", "require": "when_credentialed"})
+    barrier = _Barrier(
+        identity=MachineIdentity(
+            machine_id="m_test", name="jonathan", state="running", host="ip-10-0-0-7",
+            kernel="Linux 6.8.0-40-generic", checked_at="2026-12-31T23:00:00Z",
+            via="start", started=True, duration_ms=22_600,
+        )
+    )
+    monkeypatch.setattr(lifecycle, "ensure_execution_environment_ready", barrier)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv(CREDENTIAL_ENV, "ibk_test_key")
+    monkeypatch.delenv(P.ENV_ALLOW_LOCAL, raising=False)
+    monkeypatch.delenv(P.ENV_SESSION, raising=False)
+    rc = main(["hunt", "--source", str(tmp_path / "empty")])
+    err = capsys.readouterr().err
+    assert rc == 2
+    assert barrier.calls == [("prework-hunt", "jonathan")]
+    assert "machine jonathan is up and verified (started, 22600 ms; ip-10-0-0-7 Linux 6.8.0-40-generic)" in err
+
+
+def test_a_machine_that_cannot_be_made_ready_is_reported_and_the_work_stops(
+    tmp_path, monkeypatch, capsys
+):
+    from blackheart.cloud.lifecycle import TIMEOUT, MachineUnavailable
+
+    import blackheart.cloud.lifecycle as lifecycle
+
+    declare(tmp_path, {"machine": "jonathan", "require": "when_credentialed"})
+    barrier = _Barrier(
+        failure=MachineUnavailable("machine never reported running", classification=TIMEOUT)
+    )
+    monkeypatch.setattr(lifecycle, "ensure_execution_environment_ready", barrier)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv(CREDENTIAL_ENV, "ibk_test_key")
+    monkeypatch.delenv(P.ENV_ALLOW_LOCAL, raising=False)
+    monkeypatch.delenv(P.ENV_SESSION, raising=False)
+    rc = main(["pipeline", "--source", str(tmp_path / "empty")])
+    err = capsys.readouterr().err
+    assert rc == 2
+    assert "the machine is not ready (timeout): machine never reported running" in err
+    assert "runs its work on the InstaBox machine" in err
+
+
+def test_a_barrier_bug_is_reported_and_never_becomes_a_local_run(
+    tmp_path, monkeypatch, capsys
+):
+    import blackheart.cloud.lifecycle as lifecycle
+
+    declare(tmp_path, {"require": "when_credentialed"})
+    monkeypatch.setattr(
+        lifecycle, "ensure_execution_environment_ready",
+        _Barrier(failure=RuntimeError("bad response shape")),
+    )
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv(CREDENTIAL_ENV, "ibk_test_key")
+    monkeypatch.delenv(P.ENV_ALLOW_LOCAL, raising=False)
+    monkeypatch.delenv(P.ENV_SESSION, raising=False)
+    rc = main(["pipeline", "--source", str(tmp_path / "empty")])
+    err = capsys.readouterr().err
+    assert rc == 2
+    assert "could not be started (RuntimeError: bad response shape)" in err
+
+
+def test_the_prework_start_can_be_switched_off_without_allowing_local_work(
+    tmp_path, monkeypatch, capsys
+):
+    """The switch decides whether the box is started, never where work may run."""
+    declare(tmp_path, {"machine": "jonathan", "require": "when_credentialed"})
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv(CREDENTIAL_ENV, "ibk_test_key")
+    monkeypatch.setenv(P.ENV_START_BEFORE_WORK, "0")
+    monkeypatch.delenv(P.ENV_ALLOW_LOCAL, raising=False)
+    monkeypatch.delenv(P.ENV_SESSION, raising=False)
+    rc = main(["pipeline", "--source", str(tmp_path / "empty")])
+    err = capsys.readouterr().err
+    assert rc == 2
+    assert "machine is up and verified" not in err
+    assert "runs its work on the InstaBox machine" in err
+
+
+def test_a_required_machine_with_no_credential_refuses_and_names_the_credential(
+    tmp_path, monkeypatch, capsys
+):
+    """``require: true`` means the box must be up, so a missing key is a refusal."""
+    declare(tmp_path, {"machine": "jonathan", "require": True})
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv(CREDENTIAL_ENV, raising=False)
+    monkeypatch.delenv(P.ENV_ALLOW_LOCAL, raising=False)
+    monkeypatch.delenv(P.ENV_SESSION, raising=False)
+    rc = main(["pipeline", "--source", str(tmp_path / "empty")])
+    err = capsys.readouterr().err
+    assert rc == 2
+    assert "the machine is not ready (auth)" in err
+    assert CREDENTIAL_ENV in err

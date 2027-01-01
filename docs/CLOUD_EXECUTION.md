@@ -40,7 +40,10 @@ the official docs and **verified live** (see "Verified" below).
 
 ## The pre-task barrier
 
-No remote task begins until the machine is running **and proved usable**.
+No work begins until the machine is running **and proved usable**. A heavy
+command that belongs on the machine makes the machine ready at the moment it is
+attempted -- one attempt at work is enough to bring the box up, and the work
+itself never runs here.
 `ensure_execution_environment_ready()` in `blackheart/cloud/lifecycle.py` is that
 gate; every dispatch path calls it before its first operation:
 
@@ -49,6 +52,7 @@ gate; every dispatch path calls it before its first operation:
 | `blackheart cloud execute` | the barrier runs before the engagement directory exists (`cmd_cloud_execute`) |
 | `blackheart cloud connect` / `doctor` | the barrier *is* the "machine ready" check (`cmd_cloud_connect`, `cmd_cloud_doctor`) |
 | A programmatic task | `CloudRunner.open(...)` verifies the machine, then builds the runner; the plain constructor is for self-checks only |
+| A heavy command typed here | `_refuse_local_work` **brings the machine up first** (`ensure_execution_environment_ready` with the declared machine) and only then refuses: the box is started or resumed and proved with a real command *before* any work is done, and the refusal names the operator's own command line in `cloud session` form |
 | A scheduled job | `blackheart.scheduler.executors.get_executor` wraps every executor: a job whose payload names `cloud`/`machine` (or any job when `BLACKHEART_REQUIRE_CLOUD=1`) is blocked with a retryable failure instead of running |
 
 The decision is made from the machine's **reported state**, never from a cached
@@ -105,6 +109,7 @@ Configuration (all optional):
 | `BLACKHEART_START_LOCK_TIMEOUT` | the deadline | how long to wait for another worker's startup |
 | `BLACKHEART_CLOUD_STATE_DIR` | `~/.blackheart/cloud` | the lock, the record and the event log |
 | `BLACKHEART_REQUIRE_CLOUD` | off | `1` makes the barrier mandatory for **every** scheduler job |
+| `BLACKHEART_START_BEFORE_WORK` | on | `0` stops the local-work gate from starting the machine. It changes only whether the box is brought up for you; the refusal, and the prohibition on running the work here, stand either way |
 
 The strict switch is off by default because BLACKHEART's core research runs
 locally and credential-free by design; remote work is gated either way.
@@ -149,12 +154,17 @@ Inspection stays local — `doctor`, `coverage`, `ground`, `scan`, `version`,
 
 ```
 $ blackheart pipeline --source tests/fixtures/token
+cloud: machine jonathan is up and verified (reused, 464 ms; instabox-jonathan Linux 6.18.60-instabox x86_64)
 cloud: this repository runs its work on the InstaBox machine
 (/…/.blackheart-cloud.json), so 'blackheart pipeline' does not run here.
   run it there:  blackheart cloud session -- blackheart pipeline ...
   or say so:     BLACKHEART_ALLOW_LOCAL=1 blackheart pipeline ...
-  the machine must be ready first: blackheart cloud lifecycle
+  your command:  blackheart cloud session -- blackheart pipeline --source tests/fixtures/token
 ```
+
+The first line is the point: the machine was brought up and verified before the
+refusal, in under a second because it was already running; a cold box is the
+22-second startup the barrier reports.
 
 ### `blackheart cloud session -- <command>`
 
