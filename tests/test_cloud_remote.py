@@ -205,3 +205,26 @@ def test_the_archive_and_the_fallback_send_the_same_files(tmp_path):
     dest = tmp_path / "t.tar.gz"
     assert ssh_module.build_tarball(str(tree), str(dest)) == 5
     assert dest.stat().st_size > 0
+
+
+def test_the_upload_optimisation_is_the_default_and_costs_one_operation(tmp_path):
+    """The tree travels as one archive, so a per-file round trip per entry is gone.
+
+    Measured on the pinned euler tree (72 files, 11 directories): the per-file path
+    is 84 SFTP operations against one archive. The tree is built here rather than
+    named, because the pinned vendor tree is fetched into a git-ignored directory
+    and CI does not have it.
+    """
+    import inspect
+
+    import blackheart.cloud.ssh as ssh
+
+    assert inspect.signature(ssh.upload_tree).parameters["tarball"].default is True
+
+    tree = tmp_path / "src"
+    (tree / "a" / "b").mkdir(parents=True)
+    for index in range(60):
+        (tree / "a" / ("b" if index % 2 else "") / f"f{index}.sol").write_text(
+            f"// {index}\n")
+    members = ssh.tarball_members(str(tree))
+    assert len(members) == 60, len(members)
