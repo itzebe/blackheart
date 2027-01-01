@@ -363,6 +363,38 @@ def test_a_history_that_is_red_all_the_way_back_escalates():
     assert not git.called("revert")
 
 
+def test_a_run_that_is_already_a_re_run_is_never_re_run_again():
+    """The rescue re-runs once, and that re-run's completion fires the rescue again.
+
+    Measured on this repository: a red main produced six rescue runs in six
+    minutes, each re-running the failed run, because a re-run's completion is a
+    new `workflow_run`. The attempt count is what stops it -- without it the
+    machine spends its day re-running its own re-runs.
+    """
+    head, culprit, good = "a" * 40, "b" * 40, "e" * 40
+    transcript = Transcript([
+        ("repo view", Completed(0, json.dumps({"defaultBranchRef": {"name": "main"}}))),
+        ("git/ref/heads/main", Completed(0, json.dumps({"object": {"sha": head}}))),
+        ("git/ref/heads/rescue/", Completed(1, "", "not found")),
+        ("run view", Completed(0, json.dumps({
+            "databaseId": 9, "event": "push", "status": "completed",
+            "conclusion": "failure", "headSha": head, "attempt": 2}))),
+        ("pr create", Completed(0, "https://github.com/o/r/pull/49")),
+        _commit(head, culprit),
+        _commit(culprit, good),
+        _run_list(head, "failure", 30),
+        _run_list(culprit, "failure", 29),
+        _run_list(good, "success", 5),
+    ])
+    git = Transcript()
+    decision = mergegate.rescue_main(
+        Gh("o/r", transcript, sleep=lambda _s: None), git=Git(".", git),
+        run_id=9, wait_minutes=1)
+    assert decision.action == REVERT
+    assert git.called("revert --no-edit " + culprit)
+    assert not transcript.called("run rerun"), "a re-run must not be re-run"
+
+
 def test_a_failure_on_another_branch_is_not_main_s_failure():
     """A red pull request runs the rescue; the gate must not act on it."""
     main_sha, pr_sha = "c" * 40, "9" * 40
