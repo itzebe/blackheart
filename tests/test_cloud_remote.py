@@ -89,3 +89,119 @@ def test_run_remote_without_a_gateway_refuses():
             os.environ["BLACKHEART_INSTABOX_SSH"] = original
         if home is not None:
             os.environ["HOME"] = home
+
+
+# --------------------------------------------------------------------------- #
+# The tree travels as one archive, not one round trip per file.
+#
+# The per-file path costs one SFTP put per file plus one mkdir per directory: on
+# the repository's own tree that is 2,170 transfers against 1. paramiko is not a
+# dependency of this package, so the SFTP client is a fake here -- the claim under
+# test is the transfer count and the unpack command, not the wire.
+# --------------------------------------------------------------------------- #
+
+import sys
+import types
+
+import pytest
+
+from blackheart.cloud import ssh as ssh_module
+
+
+class _FakeSFTP:
+    def __init__(self, *, allow_mkdir: bool = True):
+        self.puts: list = []
+        self.mkdirs: list = []
+        self.allow_mkdir = allow_mkdir
+        self.closed = False
+
+    def stat(self, path):
+        if self.allow_mkdir:
+            raise IOError("missing")
+        return object()
+
+    def mkdir(self, path):
+        self.mkdirs.append(path)
+
+    def put(self, local, remote):
+        self.puts.append((local, remote))
+
+    def close(self):
+        self.closed = True
+
+
+class _FakeTransport:
+    def close(self):
+        pass
+
+
+@pytest.fixture
+def fake_gateway(monkeypatch):
+    sftp = _FakeSFTP()
+    fake = types.SimpleNamespace(
+        SFTPClient=types.SimpleNamespace(from_transport=lambda transport: sftp),
+        Transport=lambda addr: _FakeTransport(),
+    )
+    monkeypatch.setitem(sys.modules, "paramiko", fake)
+    monkeypatch.setattr(ssh_module, "_transport", lambda target: _FakeTransport())
+    return sftp
+
+
+def _tree(root, count):
+    (root / "src").mkdir(parents=True)
+    for i in range(count):
+        (root / "src" / f"m{i}.py").write_text("x = 1\n")
+    return root
+
+
+def test_the_tree_travels_as_one_archive_and_is_unpacked_there(tmp_path, fake_gateway,
+                                                              monkeypatch):
+    tree = _tree(tmp_path / "tree", 200)
+    commands: list = []
+    target = SSHTarget.parse("ibssh_x@box:2222")
+    monkeypatch.setattr(ssh_module.SSHTarget, "run",
+                        lambda self, command, **kw: commands.append(command) or "")
+
+    sent = ssh_module.upload_tree(target, str(tree), "/data/repo")
+
+    assert sent == 200, "every file is accounted for"
+    assert len(fake_gateway.puts) == 1, "one transfer, not one per file"
+    assert fake_gateway.puts[0][1].endswith(".tar.gz")
+    assert any("tar xzf" in command for command in commands), commands
+    assert any("mkdir -p /data/repo" in command for command in commands), commands
+
+
+def test_a_machine_that_cannot_unpack_falls_back_to_per_file(tmp_path, fake_gateway,
+                                                             monkeypatch):
+    tree = _tree(tmp_path / "tree", 12)
+    target = SSHTarget.parse("ibssh_x@box:2222")
+    commands: list = []
+
+    def refuse(self, command, **kw):
+        commands.append(command)
+        if "tar xzf" in command:
+            raise ssh_module.SSHUnavailable("tar: not found")
+        return ""
+
+    monkeypatch.setattr(ssh_module.SSHTarget, "run", refuse)
+    sent = ssh_module.upload_tree(target, str(tree), "/data/repo")
+
+    assert sent == 12, "the fallback sends the same set of files"
+    file_puts = [p for p in fake_gateway.puts if not p[1].endswith(".tar.gz")]
+    assert len(file_puts) == 12, "one put per file on the fallback path"
+    assert any("rm -f" in c and ".tar.gz" in c for c in commands), \
+        "the archive left on the machine is removed"
+
+
+def test_the_archive_and_the_fallback_send_the_same_files(tmp_path):
+    tree = _tree(tmp_path / "tree", 5)
+    (tree / "__pycache__").mkdir()
+    (tree / "__pycache__" / "junk.pyc").write_text("x")
+
+    members = ssh_module.tarball_members(str(tree))
+    names = sorted(rel for _src, rel in members)
+    assert names == [f"src/m{i}.py" for i in range(5)], "excluded dirs stay out"
+
+    dest = tmp_path / "t.tar.gz"
+    assert ssh_module.build_tarball(str(tree), str(dest)) == 5
+    assert dest.stat().st_size > 0

@@ -208,11 +208,16 @@ def _run(runner, command: str, *, timeout_s: int) -> tuple:
     duration = int((time.monotonic() - started) * 1000)
     # The full output, not a tail: the doctor's JSON is several KB and a
     # truncated tail parses as nothing, which read as "did not answer".
+    # ``stderr`` is included because a failed step often says nothing on stdout:
+    # ``engines bootstrap --engine wake`` exited 1 with an empty tail, and the
+    # cause (a pip build that could not find ``Python.h``) was only on stderr.
+    stdout = getattr(result, "stdout", "") or ""
+    stderr = getattr(result, "stderr", "") or ""
     return (
         int(getattr(result, "exit_code", 1)),
         bool(getattr(result, "timed_out", False)),
         duration,
-        getattr(result, "stdout", "") or "",
+        stdout if not stderr else f"{stdout}\n[stderr]\n{stderr}",
     )
 
 

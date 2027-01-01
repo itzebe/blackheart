@@ -434,3 +434,28 @@ def test_cli_provision_installs_then_the_marker_makes_the_next_call_free(fake_ap
     assert "already reports READY" in out or "READY for plan" in out
     # The second run did not install anything again.
     assert len([c for c in fake_api.execs[first:] if "bootstrap" in c]) == 0
+
+
+def test_a_failed_step_carries_its_stderr_so_the_cause_is_readable():
+    """A step that fails often says nothing on stdout.
+
+    Measured: `engines bootstrap --engine wake` exited 1 with an empty tail and
+    the cause (pip could not find `Python.h`) was only on stderr, so the report
+    named the step but not the reason.
+    """
+    runner = FakeRunner(fail=["engines bootstrap"])
+    report = P.provision_machine(runner, install=True)
+
+    step = next(s for s in report.steps if s.name == "engine slither")
+    assert step.status == "FAILED"
+    assert "[stderr]" in step.tail, step.tail
+    assert "engines bootstrap failed" in step.tail, step.tail
+
+
+def test_a_doctor_that_does_not_answer_is_blocked_not_ready():
+    """No answer is an unknown machine, never a provisioned one."""
+    runner = FakeRunner(silent=True)
+    report = P.provision_machine(runner, install=True)
+    assert report.status == "BLOCKED"
+    assert not report.ready
+    assert any("did not answer" in note for note in report.notes), report.notes

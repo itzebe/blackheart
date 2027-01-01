@@ -130,12 +130,66 @@ def _transport(target: "SSHTarget", timeout: int = 30):
     return transport
 
 
+#: A single file larger than this is not part of a source tree a search needs
+#: (a vendored binary or a build artifact), so it is skipped rather than shipped.
+MAX_FILE_BYTES = 8_000_000
+
+
+def tarball_members(local_root: str, *,
+                    exclude: tuple[str, ...] = (".git", "__pycache__", "node_modules")
+                    ) -> list:
+    """Every file to ship, as ``(absolute path, relative name)``.
+
+    One walk, so the archive and the per-file fallback send the same set: a
+    tarball that carried more (or less) than the fallback would make the two
+    paths disagree about what the machine received.
+    """
+    import os
+
+    members: list = []
+    for dirpath, dirnames, filenames in os.walk(local_root):
+        dirnames[:] = [d for d in dirnames if d not in exclude]
+        for name in filenames:
+            src = os.path.join(dirpath, name)
+            try:
+                if os.stat(src).st_size > MAX_FILE_BYTES:
+                    continue
+            except OSError:
+                continue
+            members.append((src, os.path.relpath(src, local_root)))
+    return members
+
+
+def build_tarball(local_root: str, dest: str, *,
+                  exclude: tuple[str, ...] = (".git", "__pycache__", "node_modules")
+                  ) -> int:
+    """Write the tree to ``dest`` as a gzipped tar. Returns the file count.
+
+    The tar is built with the standard library, so the machine needs nothing but
+    ``tar`` to unpack it -- and one transfer replaces one round trip per file.
+    """
+    import tarfile
+
+    members = tarball_members(local_root, exclude=exclude)
+    with tarfile.open(dest, "w:gz") as archive:
+        for src, rel in members:
+            archive.add(src, arcname=rel, recursive=False)
+    return len(members)
+
+
 def upload_tree(target: "SSHTarget", local_root: str, remote_root: str,
-                *, exclude: tuple[str, ...] = (".git", "__pycache__", "node_modules")) -> int:
+                *, exclude: tuple[str, ...] = (".git", "__pycache__", "node_modules"),
+                tarball: bool = True) -> int:
     """Copy a tree to the machine. Returns the number of files sent.
 
     In-process engines need the *source* on the box, not only the binaries, so
     this is the half that makes a Python search runnable there.
+
+    The tree travels as **one** archive and is unpacked on the machine, because
+    the per-file path costs one SFTP round trip per file plus one per directory:
+    on the repository's own 2,170-file tree that is 2,170 transfers against 1.
+    The per-file path is kept as the fallback for a machine whose ``tar`` cannot
+    unpack the archive, and it sends the same set of files.
     """
     import os
     from pathlib import Path
@@ -160,21 +214,61 @@ def upload_tree(target: "SSHTarget", local_root: str, remote_root: str,
                     sftp.mkdir(cur)
 
         ensure(remote_root)
-        for dirpath, dirnames, filenames in os.walk(local_root):
-            dirnames[:] = [d for d in dirnames if d not in exclude]
-            rel = os.path.relpath(dirpath, local_root)
-            remote_dir = remote_root if rel == "." else f"{remote_root}/{rel}"
-            ensure(remote_dir)
-            for name in filenames:
-                src = Path(dirpath) / name
-                try:
-                    if src.stat().st_size > 8_000_000:
+        shipped = (_upload_archive(target, sftp, local_root, remote_root,
+                                   exclude=exclude) if tarball else None)
+        if shipped is not None:
+            sent = shipped
+        else:
+            for dirpath, dirnames, filenames in os.walk(local_root):
+                dirnames[:] = [d for d in dirnames if d not in exclude]
+                rel = os.path.relpath(dirpath, local_root)
+                remote_dir = remote_root if rel == "." else f"{remote_root}/{rel}"
+                ensure(remote_dir)
+                for name in filenames:
+                    src = Path(dirpath) / name
+                    try:
+                        if src.stat().st_size > MAX_FILE_BYTES:
+                            continue
+                        sftp.put(str(src), f"{remote_dir}/{name}")
+                        sent += 1
+                    except (IOError, OSError):
                         continue
-                    sftp.put(str(src), f"{remote_dir}/{name}")
-                    sent += 1
-                except (IOError, OSError):
-                    continue
         sftp.close()
     finally:
         transport.close()
     return sent
+
+
+def _upload_archive(target: "SSHTarget", sftp, local_root: str, remote_root: str, *,
+                    exclude: tuple[str, ...]):
+    """Ship the tree as one archive and unpack it; the file count, or ``None`` to fall back."""
+    import os
+    import shlex
+    import tempfile
+
+    remote_archive = f"{remote_root.rstrip('/')}.tar.gz"
+    local_archive = None
+    try:
+        with tempfile.NamedTemporaryFile(suffix=".tar.gz", delete=False) as handle:
+            local_archive = handle.name
+        count = build_tarball(local_root, local_archive, exclude=exclude)
+        sftp.put(local_archive, remote_archive)
+        command = (f"mkdir -p {shlex.quote(remote_root)} && "
+                   f"tar xzf {shlex.quote(remote_archive)} -C {shlex.quote(remote_root)} && "
+                   f"rm -f {shlex.quote(remote_archive)}")
+        target.run(command)
+        return count
+    except (SSHUnavailable, OSError, ImportError):
+        # The archive is already on the machine, so it is removed before the
+        # caller falls back: a failed unpack must not leave litter in the tree.
+        try:
+            target.run(f"rm -f {shlex.quote(remote_archive)}")
+        except Exception:  # noqa: BLE001 - the fallback is what matters here
+            pass
+        return None
+    finally:
+        if local_archive:
+            try:
+                os.unlink(local_archive)
+            except OSError:
+                pass

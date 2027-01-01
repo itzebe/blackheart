@@ -133,9 +133,15 @@ def wake_machine(task_id: str = "resume", *, ensure_fn: Optional[Any] = None) ->
         if ssh:
             return f"machine: {ssh}"
         try:
-            from .cloud.lifecycle import ensure_execution_environment_ready as ensure_fn
+            from .cloud.lifecycle import (
+                ensure_execution_environment_ready as barrier,
+            )
+
+            ensure_fn = barrier
         except Exception as exc:  # noqa: BLE001 - a missing layer is a status, not a crash
             return f"machine: unavailable ({exc})"
+    if ensure_fn is None:  # the import above bound nothing; never call None
+        return "machine: unavailable (no pre-task barrier)"
     try:
         identity = ensure_fn(task_id=task_id)
     except Exception as exc:  # noqa: BLE001 - the barrier refuses, and the refusal is reported
