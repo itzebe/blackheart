@@ -648,6 +648,35 @@ SC001 Data Validation
 SC002 Auditing and Logging
 """
 
+#: A GitBook-published audit summary: the register is a markdown table, the ids
+#: carry no hyphen (``N9``), and the heading qualifies itself ("and their
+#: status"). All three defeated the extractor, which reported zero issues for a
+#: page listing twenty-three -- the false clean this fixture exists to prevent.
+MINARA_AUDIT = """# Security audit (SlowMist)
+
+## Findings and their status
+
+| No. | Finding                                                              | Severity   | Status       |
+| --- | -------------------------------------------------------------------- | ---------- | ------------ |
+| N9  | Purchased token did not match the token shown in the AI trade dialog | Critical   | Fixed        |
+| N3  | Login verification code could be brute-forced                        | High       | Fixed        |
+| N19 | Missing X-Frame-Options header                                       | Suggestion | Acknowledged |
+| N23 | CORS allowed requests from any origin                                | Suggestion | Acknowledged |
+
+## What was tested
+
+SlowMist tested Minara from an attacker's point of view.
+"""
+
+#: A table under a findings heading whose columns carry no id: the first column
+#: is prose and must not become a fenced-off "known issue".
+MINARA_TABLE_NO_ID = """## Findings and their status
+
+| Observation                                     | Severity | Status |
+| ----------------------------------------------- | -------- | ------ |
+| Token mismatch in the AI trade dialog           | Critical | Fixed  |
+"""
+
 
 def test_an_audit_register_is_read_from_its_plain_text_heading():
     issues = extract_known_issues(NEODYME_AUDIT, kind="audit")
@@ -697,6 +726,37 @@ def test_a_policy_findings_heading_is_not_a_known_issue_register():
 def test_a_code_range_marker_is_not_a_finding_id():
     text = "4 Findings\n\nL21C5-L37C6 Relevant Code\nimpl Config {\n"
     assert extract_known_issues(text, kind="audit") == []
+
+
+def test_a_table_register_with_a_qualified_heading_is_read():
+    """A GitBook findings table is a register: heading, table row, hyphen-less id.
+
+    Three defects stacked here and each alone produced zero issues: the heading
+    matcher required the line to *end* at "findings", the register is a markdown
+    table, and ``N9`` has no hyphen for the id pattern. The audit listed 23
+    findings and the extractor reported none, which is a false clean -- the one
+    outcome a known-issue corpus must never produce.
+    """
+    issues = extract_known_issues(MINARA_AUDIT, kind="audit")
+    assert [issue.text.split(":")[0] for issue in issues] == ["N9", "N3", "N19", "N23"]
+
+
+def test_a_table_row_keeps_its_title_and_its_status():
+    issues = extract_known_issues(MINARA_AUDIT, kind="audit")
+    by_id = {issue.text.split(":")[0]: issue for issue in issues}
+    assert "Purchased token did not match" in by_id["N9"].text
+    assert by_id["N9"].status == "fixed"
+    assert by_id["N23"].status == "acknowledged"
+
+
+def test_a_findings_table_without_an_id_column_is_not_a_register():
+    """Without an id column the first cell is prose, not an identity.
+
+    Taking it as an id would fence off a whole row of wording and exclude a
+    candidate that merely shares its words -- the opposite failure, and a worse
+    one to debug.
+    """
+    assert extract_known_issues(MINARA_TABLE_NO_ID, kind="audit") == []
 
 
 def test_a_single_word_title_never_reads_as_known():
@@ -775,3 +835,73 @@ def test_a_preflight_with_only_an_unreadable_document_is_blocked(tmp_path):
     report = preflight("Acme", [str(pdf)], root=tmp_path / "corpus", save=False)
     assert report.state != "READY"
     assert any("PDF" in (doc.error or "") for doc in report.documents)
+
+
+#: The shape Onyx publishes: an unmarked "Out of Scope:" heading, its items, and
+#: then the next unmarked headings of the same page. A section opened by an
+#: unmarked heading has no level, so without a boundary the examinable items were
+#: followed by Disclosure Process, Eligibility and Rules of Engagement and every
+#: paragraph on the page became a "known issue".
+ONYX_SHAPE = """\
+Out of Scope:
+Vulnerabilities in third-party contracts built on top of Onyx.
+
+Issues that require admin key ownership.
+
+Disclosure Process
+All vulnerability disclosures should be submitted to info@onyx.org promptly.
+
+Eligibility
+Requirements
+"""
+
+#: A heading that wraps across two lines. Read line by line it is neither a cue
+#: nor a heading, so the register never opened and its items were lost.
+WRAPPED_HEADING = """\
+Out-of-scope
+items include:
+Vulnerabilities in third-party contracts built on top of Onyx.
+
+Issues that require admin key ownership.
+"""
+
+
+def test_an_unmarked_heading_closes_the_previous_unmarked_section():
+    issues = extract_known_issues(ONYX_SHAPE, kind="policy")
+    texts = [issue.text for issue in issues]
+    assert len(texts) == 2, texts
+    assert any("third-party contracts" in t for t in texts)
+    assert any("admin key ownership" in t for t in texts)
+    # The prose after the next heading is not an exclusion of anything.
+    assert not any("should be submitted" in t for t in texts)
+    assert not any(t.strip() in {"Eligibility", "Requirements"} for t in texts)
+
+
+def test_a_heading_wrapped_across_two_lines_still_opens_the_register():
+    issues = extract_known_issues(WRAPPED_HEADING, kind="policy")
+    texts = [issue.text for issue in issues]
+    assert len(texts) == 2, texts
+    assert any("third-party contracts" in t for t in texts)
+    assert any("admin key ownership" in t for t in texts)
+
+
+def test_a_bulletless_register_of_short_titles_keeps_every_entry():
+    """A register with no prose to bound it must not close on its own entries.
+
+    Bounding a section at the next unmarked heading is what stops a policy page's
+    prose being read as exclusions, but a list of short titles looks exactly like
+    a run of headings. Without this the whole list was dropped, and a documented
+    exclusion then screened as novel.
+    """
+    text = (
+        "Known issues:\n"
+        "Reentrancy In Withdraw\n"
+        "Unbounded Fee Setter\n"
+        "Missing Access Control\n"
+    )
+    issues = extract_known_issues(text, kind="policy")
+    assert [issue.text for issue in issues] == [
+        "Reentrancy In Withdraw",
+        "Unbounded Fee Setter",
+        "Missing Access Control",
+    ]
