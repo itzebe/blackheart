@@ -51,7 +51,7 @@ class InvariantSpec:
 
     inv_id: str
     title: str
-    predicate: Callable[[Any], bool]
+    predicate: Callable[[Any], Optional[bool]]
     severity_if_broken: str = "high"
     #: Dotted state paths the predicate needs to be *evaluable*. An invariant
     #: whose state the model does not carry is not a claim about this model: a
