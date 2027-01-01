@@ -72,8 +72,36 @@ Live proof on the machine: `cloud session` synced 5,614 files (57.6 MB) in ~14 s
 `blackheart version` there answered `1.1.0 (python 3.13.5, Linux-6.18.60-instabox)`,
 `scan` produced a verified artifact, and a `pipeline --source ... --contract
 VulnerableBank` session reproduced `VulnerableBank:solvency:balanceOf-SolvencyToken`
-on the box in 79 s. Acceptance bars: `tests/test_cloud_policy.py`,
-`tests/test_cloud_session.py`; see `docs/CLOUD_EXECUTION.md`.
+on the box in 79 s.
+
+**A synced tree is not a ready machine: its toolchain is provisioned, in chunks.**
+`blackheart cloud provision` installs what the machine lacks through the
+repository's own pinned installers (`blackheart/cloud/provision.py`), and it is
+built for the API's real limit — one exec call is capped at 600 s, so a single
+"install everything" would be cut off half way and read as a crash. One engine per
+call (`engines bootstrap --engine NAME`, names read from
+`blackheart/engines/toolchain.json`), the missing scanners in batches of four
+through `tools install`, then a verify pass — each step its own timeout, a failure
+or a timeout recorded and the plan continued. The verdict is fail-closed: `READY`
+only when the verify pass finds nothing missing, and a tool that did not land is
+named (`missing: bandit, ...`), never reported as installed. `--plan` prints what
+is missing and the exact commands and runs nothing. A `READY` run writes a marker
+(`~/.blackheart/cloud/provisioned.json` on the machine's persistent home) carrying
+the plan digest — version plus the pinned manifest — so
+`cloud session --provision` re-verifies in seconds instead of reinstalling, and a
+toolchain change (a new engine, a new pin) invalidates it. A pinned tool the
+repository cannot install itself (`forge`, which `foundryup` manages) is reported
+off-pin with the remedy (`./install.sh --core`) instead of being pretended fixed.
+
+**A run longer than one exec call is detached, not cut off.** `cloud session
+--detach` starts the command in the background on the machine (`run.cmd`,
+`run.log`, `run.exit`) and returns at once; `cloud session --engagement ID
+--status` reports `RUNNING` or the command's own exit code from those files. So a
+search that legitimately takes forty minutes produces a verdict and a log rather
+than a transport timeout that looks like a crash.
+
+Acceptance bars: `tests/test_cloud_policy.py`, `tests/test_cloud_session.py`,
+`tests/test_cloud_provision.py`; see `docs/CLOUD_EXECUTION.md`.
 
 ## The question every mission answers
 
@@ -449,6 +477,7 @@ pinned recipe or none, `tools accept` → overlay registry, `tools install` thro
 the isolated builder — a search that ends in an unusable tool reports `UNUSABLE`
 with the tool's words). **A documentation-derived adapter stops at `PROBE_ONLY`**
 (`propose.py`): it states by name what it did not model and never registers.
+
 **A runtime is `READY` only when its resolved binary answers** (`runtimes.py`),
 which is how `aptos` became a real replay (`aptos move test`, REPRODUCED) and how
 the TON CLI was reported unusable instead of assumed working. **A record verifies
@@ -930,7 +959,7 @@ import closure).
   `docs/COVERAGE.md`, `docs/HUNT.md`, `docs/INTERROGATE.md`, `docs/INTELLIGENCE.md`, `docs/SCHEDULER.md`,
   `docs/SECURITY_TOOL_COMPATIBILITY.md`, `docs/READINESS.md`, `docs/LANGUAGES.md`, `docs/ENGAGE_TARGETS.md`,
   `docs/MODEL_GAPS.md`, `docs/BLINDSPOT.md`, `docs/FUNNEL.md`, `docs/PROOF.md`,
-  `docs/DELIVERY.md`, `docs/GROUNDING.md`, `docs/CLOUD_EXECUTION.md`.
+  `docs/DELIVERY.md`, `docs/GROUNDING.md`, `docs/WAYS.md`, `docs/CLOUD_EXECUTION.md`.
 - **No remote task begins on an unverified machine.** `blackheart/cloud/lifecycle.py`
   (`ensure_execution_environment_ready`, `blackheart cloud lifecycle`) is the
   pre-task barrier: discover the machine by id or name (case-insensitive, never a
@@ -3083,7 +3112,7 @@ import closure).
   `tests/test_scoreboard.py`.
   See `docs/BOUNTY.md`.
 - **Hourly bounty watchtower** lives in `blackheart/watch/` and is driven by
-  `blackheart watch`. It keeps 80 independent target records (policy URLs,
+  `blackheart watch`. It keeps 87 independent target records (policy URLs,
   repositories, contracts, eligibility, restrictions, known issues) and detects
   official-policy, repository and deployed-contract changes read-only. Every
   participation gate defaults to false; a security-relevant change on a gated
@@ -3665,6 +3694,72 @@ close. Register: `docs/ROAD_TO_9.md`.
   target's snapshot nests per contract (so the MONEY lever silently vanished),
   `synthesize.snapshot` crashed sorting a mixed int/str mapping, and a capital
   bundle found before the budget ran out was reported `INCOMPLETE`.
+
+- **Discovery is the product; the ways in are universal, and repairing is not
+  one of them.** `blackheart/ways/` (`blackheart ways PATH`) is the portable front
+  door to every discovery instrument this repository owns. It detects the tree's
+  languages from `blackheart/languages.py`, states which techniques apply and why,
+  runs the five that read source directly (`rules`, `chain-primitives`,
+  `siblings` (Solidity), `selector-clash` (Solidity), `clone-drift`), and with
+  `--deep` also runs the eight whose engine it can drive (`model-search` -- the
+  bounded-exhaustive certifier at `--max-depth`, default 2, which on
+  `tests/fixtures/solvency` is a 0-witness bounded negative where depth 3 finds
+  `approve -> deposit -> withdraw` in 156,240 sequences -- `model-gaps`, `formulate`,
+  `relations`, `metamorphic`, `manipulation` (the priced venue model), `reverse`
+  (the bytecode of a component the tree's source does not declare) and `delta`
+  (the changed surface since `--since REF`, attributed to every lead) --
+  `blackheart/ways/deep.py`) under a separate wall clock (`--deep-budget`) that
+  is **shared fairly** across the remaining deep techniques, so one long search
+  cannot starve the rest. The clock is enforced *inside* a technique as well as
+  between them: the interruption
+  is a `BaseException` so a search that catches `Exception` cannot swallow it, a
+  technique cut off mid-search is `SKIPPED` with its partial result discarded, and
+  the run reports incomplete coverage. A technique skipped that way is **retried
+  once with the budget the others left** (measured: `formulate` on
+  `harnesses/dvdf/src` completes in the retry, 11 applied and 0 skipped in 37 s),
+  because a granted ceiling left unspent helps nobody; a retry that still does
+  not fit stays `SKIPPED` and says so. A deep run derives the model in the
+  repository's own self-test compatibility context, so it cannot authorise a
+  third-party target. The two that are a priced choice or the whole composition
+  are always named with their exact command (`brain think`, `hunt`), and
+  `blindspot` -- which needs two runtime programs --
+  compiles the target tree and the patched twin when the operator names the twin
+  (`--control-source`) and a compiler is installed (2 divergences of 21 calldata
+  on `tests/fixtures/blindspot_compiled`, the missing cap behind an unmodelled
+  function; an ambiguous or absent control is named, never guessed), accepts the
+  two programs directly (`--target-code`/`--control-code`), and names the command
+  when neither is supplied. Every technique that did not run is
+  printed with its reason under "Not run, and why", because a status without a
+  remedy is the thing this repository refuses. Statuses are `APPLIED` /
+  `DELEGATED` / `SKIPPED` /
+  `NOT_APPLICABLE` / `UNAVAILABLE` / `ERROR`, and the verdict is fail-closed:
+  `LEADS`, `INCOMPLETE` (a technique raised), `NO_LEAD_IN_BOUND` (a bounded
+  negative) or `BLIND` (nothing could read the tree). Nothing in the package
+  edits, patches or remediates code: the job is to find the way in, and a patch
+  is only ever a control for a witness. `clone-drift` is the one new way of
+  looking -- a check present in one copy of a near-identical function and absent
+  from another (a fix applied to three of four copies), text-level so it reads
+  Solidity, Python, Go, Rust, JavaScript and the rest, with its extractor's
+  limits stated. Measured: `tests/fixtures/proxy_trust --deep` applies ten
+  techniques in 0.92 s and reports seven leads, three of them the same unguarded
+  `upgrade` reached by `clone-drift` (the missing owner check), `model-search`'s
+  one-step witness and `formulate`'s `AUTHORITY` lever; `tests/fixtures/closed_component --deep` reads two compiled
+  artifacts and reports one lead from the unguarded one and none from the guarded
+  twin beside it; `harnesses/erc4626/src --deep` prices a venue
+  (`LEAD_UNCONTROLLED`, net 1e19 wei); `tests/fixtures/solvency --only
+  model-search --deep` sweeps 6,384 sequences at depth 2 and reports **no**
+  witness (its break needs depth 3 -- a bounded negative, and `pipeline
+  --max-depth` is where to raise it); a leads-only Java tree answers `metamorphic`
+  `UNAVAILABLE -- no executable model to compare`, never a silent clean.
+  `harnesses/erc4626 --deep` (the whole harness) takes 19 s, applies ten
+  techniques and reports eight leads, with `formulate` exceeding its share and
+  named `SKIPPED` while the rest still ran. `reverse` reads only a component the
+  tree's own source does not declare, because the model already reads a declared
+  one and its bytecode would restate the source as a heuristic lead. A **closed
+  target** (a deployment bundle with no source) is not `BLIND`: its compiled
+  runtime is the surface, `reverse` reads it, and without `--deep` the report says
+  `--deep` is what runs it. Acceptance bars: `tests/test_ways.py`,
+  `tests/test_clone_drift.py`; see `docs/WAYS.md`.
 
 - **Capital is part of the model, and the loan is repaid before profit counts**
   (`blackheart/value/flash.py`, `blackheart flash`,

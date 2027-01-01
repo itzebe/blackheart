@@ -335,7 +335,7 @@ def _permitted(t) -> bool:
 
 def test_packaged_registry_is_complete_and_independent():
     targets = load_registry()
-    assert len(targets) == 80
+    assert len(targets) == 87
     assert validate_targets(targets) == []
     groups = {t.group for t in targets}
     assert groups == {"A", "B", "C", "D"}
@@ -480,8 +480,13 @@ def test_packaged_registry_is_complete_and_independent():
     assert all(by_slug[s].group == "C" for s in added)
     assert all(by_slug[s].program_status == "ACTIVE" for s in added)
     assert all(by_slug[s].platforms == ("direct",) for s in added)
-    # Operator gates stay false, so every one of them is research-only.
-    assert all(by_slug[s].research_only for s in added)
+    # The program's own policy authorises the work, so an ACTIVE direct program
+    # that forbids no agent is submittable without the operator's flag; what the
+    # operator keeps is the power to *narrow* (a MONITOR/deny envelope), which none
+    # of these five carries. Each automation limit that changes how the target may
+    # be worked stays in `restrictions`, asserted below.
+    assert all(by_slug[s].authz_source == "policy" for s in added)
+    assert all(by_slug[s].submission_permitted and not by_slug[s].research_only for s in added)
     assert all(p.url.startswith("https://") for s in added for p in by_slug[s].policy_urls)
     # None of the five publishes a source repository, so no record claims one.
     assert all(by_slug[s].repos == () and by_slug[s].contracts == () for s in added)

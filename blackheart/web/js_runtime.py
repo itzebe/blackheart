@@ -14,6 +14,7 @@ import subprocess
 import sys
 import tempfile
 from dataclasses import dataclass, field
+from functools import lru_cache
 from urllib.parse import urlsplit
 
 
@@ -29,6 +30,44 @@ def chromium_path() -> str | None:
         if candidate and os.path.exists(candidate):
             return candidate
     return None
+
+
+@lru_cache(maxsize=8)
+def _probe_browser(chromium: str) -> tuple[bool, str]:
+    """Ask one binary a trivial page. Cached per *path*, so every caller agrees."""
+    try:
+        with tempfile.TemporaryDirectory(prefix="blackheart-chromium-probe-") as profile:
+            out = subprocess.run(
+                _chromium_command(chromium, "about:blank", profile),
+                capture_output=True, timeout=15, check=False,
+            )
+    except subprocess.TimeoutExpired:
+        return False, f"{chromium} did not exit within 15s (a snap stub or a hung profile)"
+    except Exception as exc:  # noqa: BLE001
+        return False, f"{chromium} could not start: {type(exc).__name__}: {exc}"
+    code = getattr(out, "returncode", 0)
+    if code:
+        return False, f"{chromium} exited {code}"
+    if not out.stdout.strip():
+        return False, f"{chromium} produced no output for about:blank"
+    return True, chromium
+
+
+def chromium_ready(browser: str | None = None) -> tuple[bool, str]:
+    """Whether the resolved binary can load a page, not merely whether it exists.
+
+    Some images ship ``/usr/bin/chromium`` as a snap stub: the path resolves, the
+    process starts, and it never exits inside a container. A path check called that
+    "available", and the capture it guarded then hung until its own timeout -- a
+    runner failure that reads as a broken test. A runtime is ready when its own
+    binary answers, so the probe asks one trivial page and requires an exit. The
+    answer is cached per binary path, so a caller that names the binary and one that
+    lets it be resolved cannot disagree about the same browser.
+    """
+    chromium = browser or chromium_path()
+    if chromium is None:
+        return False, "no chromium/chrome binary"
+    return _probe_browser(chromium)
 
 
 def ensure_browser(*, install: bool = False) -> tuple[bool, str]:
@@ -110,6 +149,10 @@ def capture_js_endpoints(url: str, *, timeout: float = 20.0,
     can still capture without installing anything.
     """
     chromium = browser or chromium_path()
+    if chromium is not None:
+        ready, detail = chromium_ready(chromium)
+        if not ready:
+            return JsCapture(url, [], False, f"no usable browser: {detail}")
     try:
         from playwright.sync_api import sync_playwright  # type: ignore
     except Exception:  # noqa: BLE001 - Playwright is optional
@@ -152,6 +195,6 @@ def capture_js_endpoints(url: str, *, timeout: float = 20.0,
                                  f"chromium --dump-dom captured {len(endpoints)} endpoint(s)")
             except Exception as exc:  # noqa: BLE001
                 failure = f"{type(exc).__name__}: {exc}"
-        return JsCapture(url, [], False, f"chromium dump failed: {failure}")
+        return JsCapture(url, [], False, f"no usable browser: {failure}")
     _available, detail = ensure_browser()
     return JsCapture(url, [], False, f"no browser: {detail}")

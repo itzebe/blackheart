@@ -178,10 +178,14 @@ def fetch_chromium(url: str, headers: dict, timeout: float = 20.0,
     ``--dump-dom`` prints the DOM after scripts run, so a payload that a client
     script writes into the page is observable here and nowhere else.
     """
-    exe = binary or shutil.which("chromium") or shutil.which("chromium-browser") \
-        or shutil.which("google-chrome") or ""
+    from .js_runtime import chromium_path, chromium_ready
+
+    exe = binary or chromium_path() or ""
     if not exe:
         raise FileNotFoundError("no chromium/chrome binary found")
+    ready, why = chromium_ready(exe)
+    if not ready:
+        raise FileNotFoundError(f"no usable browser: {why}")
     args = [exe, "--headless=new", "--disable-gpu", "--no-sandbox",
             "--disable-dev-shm-usage", "--virtual-time-budget=3000",
             "--dump-dom", url]

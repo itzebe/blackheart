@@ -1048,10 +1048,28 @@ def model_contracts(
 
 
 def contracts_from_source(path: str) -> tuple[ContractSurface, ...]:
+    """The contract surfaces a source tree declares.
+
+    A Foundry build directory holds a *directory* per source file (``out/Foo.sol``)
+    beside its artifacts, so a bare ``rglob("*.sol")`` reads directories and
+    crashes; build output and vendored dependencies are not the target's surface
+    either. Both are excluded here rather than in every caller.
+    """
+    from .. import source_tree
+
     root = Path(path)
     if not root.exists():
         raise FileNotFoundError(path)
-    files = sorted(root.rglob("*.sol")) if root.is_dir() else [root]
+    if root.is_dir():
+        files = sorted(
+            candidate for candidate in root.rglob("*.sol")
+            if candidate.is_file()
+            and source_tree.is_production_path(
+                Path(*source_tree.relative_parts(root, candidate))
+            )
+        )
+    else:
+        files = [root]
     contracts: list[ContractSurface] = []
     for file in files:
         contracts.extend(scan_source(file.read_text(encoding="utf-8", errors="replace"),
