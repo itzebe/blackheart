@@ -114,7 +114,7 @@ def test_a_declared_invariant_over_an_absent_path_blocks_a_clean_run(tmp_path):
     assert "nowhere.users" in reason, reason
 
 
-def test_the_euler_case_records_why_its_invariant_cannot_be_expressed():
+def test_the_euler_case_records_what_was_measured_and_what_was_not():
     """The pinned case states the limit instead of implying it was measured."""
     import json
 
@@ -122,5 +122,11 @@ def test_the_euler_case_records_why_its_invariant_cannot_be_expressed():
                 / "benchmarks" / "historical" / "manifest.json")
     case = next(c for c in json.loads(manifest.read_text())["cases"]
                 if c["id"] == "euler-2023-donation")
-    assert "assetStorage" in case["notes"]
+    # The real storage the ledger lives in, so a reader checks the right place.
+    assert "AssetStorage" in case["notes"]
+    # What the model does derive, named exactly as the invariant id spells it.
+    assert ("conservation:__ns_AssetStorage.users.balance-"
+            "__ns_AssetStorage.totalBalances") in case["notes"]
+    # What was not obtained, and the bound that stopped it.
     assert "bounded negative" in case["notes"]
+    assert "opaque" in case["notes"]

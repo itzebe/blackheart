@@ -64,7 +64,11 @@ def test_a_write_through_the_pointer_lands_in_real_state():
     assert target.apply_ordered(state, deposit, "attacker",
                                 {"account": "attacker", "amount": 5}, frame_out={}) is True
     assert state["__ns_AssetStorage"]["users"]["attacker"]["balance"] == 5
-    assert state["__ns_AssetStorage.totalBalances"] == 5
+    # One slot, one spelling: the total is a member of the same namespace, so it
+    # lands beside the ledger. Writing it as a flat dotted key created a second
+    # copy the readers of the struct never saw.
+    assert state["__ns_AssetStorage"]["totalBalances"] == 5
+    assert "__ns_AssetStorage.totalBalances" not in state
 
 
 _THREADED = """

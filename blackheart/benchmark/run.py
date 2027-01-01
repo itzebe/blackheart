@@ -104,7 +104,7 @@ def _run_control(case: Case, source: Path, scratch: Path) -> tuple[str, Optional
         protocol=case.protocol,
         max_depth=case.max_depth,
         certify_max_sequences=case.budget,
-        time_budget=case.time_budget,
+        time_budget=_time_budget_for(case),
         seed=dict(case.setup),
         extra_invariants=case_invariants(case),
         control_source=str(control_src),
@@ -140,6 +140,21 @@ def _run_control(case: Case, source: Path, scratch: Path) -> tuple[str, Optional
     return "INCOMPLETE", None, None, detail
 
 
+#: Every case gets a wall clock, even when the manifest declares none. Measured
+#: on the execution machine (2027-01-01): `dvdf-unstoppable` declares a
+#: 3,000,000-sequence budget and no time budget, and ran 42 minutes with no
+#: verdict before it was stopped by hand -- one unbounded case holds the whole
+#: fifteen-case scorecard hostage. The bound is generous enough for a legitimate
+#: deep search and it is *reported* when it fires (`BUDGET_EXHAUSTED` with the
+#: time reason), so a cut case is a named wall, never a silent miss.
+DEFAULT_CASE_TIME_BUDGET = 1800.0
+
+
+def _time_budget_for(case: Case) -> float:
+    """The case's own wall clock, or the corpus default when it declares none."""
+    return float(case.time_budget or DEFAULT_CASE_TIME_BUDGET)
+
+
 def run_case(case: Case, root: str | Path, *, workdir: Optional[Path] = None) -> CaseResult:
     """Run one case through the source pipeline and classify the verdict."""
     started = time.time()
@@ -160,7 +175,7 @@ def run_case(case: Case, root: str | Path, *, workdir: Optional[Path] = None) ->
         protocol=case.protocol,
         max_depth=case.max_depth,
         certify_max_sequences=case.budget,
-        time_budget=case.time_budget,
+        time_budget=_time_budget_for(case),
         seed=dict(case.setup),
         extra_invariants=case_invariants(case),
         in_scope=True,

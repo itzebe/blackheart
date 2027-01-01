@@ -30,6 +30,7 @@ from .synthesize import (
     _authorization_invariants,
     _cap_invariant,
     _conservation_invariants,
+    _namespaced_ledger_conservation,
     _owner_var,
     _opaque_condition,
     _param_name,
@@ -517,6 +518,16 @@ def synthesize_ast_units(
     wrap = _derive_wrap(resolved, solc_version)
     seeded, unseeded = _seed_declared_state(resolved, scalars)
     invariants = _conservation_invariants({**{s: 0 for s in scalars}}, mappings)
+    # A ledger kept inside a struct sits below the state names the pairing above
+    # reads (Euler's ``AssetStorage``), so it needs its own derivation -- and the
+    # AST front end must derive the same relations the lexer does.
+    namespace_fields: dict[str, tuple] = {
+        f"__ns_{_name}": tuple(_fields)
+        for _name, _fields in (getattr(resolved, "structs", {}) or {}).items()}
+    namespaced_spec, namespaced_note = _namespaced_ledger_conservation(
+        tuple(models), namespace_fields, tuple(scalars), tuple(mappings))
+    if namespaced_spec is not None:
+        invariants.append(namespaced_spec)
     cap_spec = _cap_invariant(scalars, seeded, models)
     if cap_spec is not None:
         invariants.append(cap_spec)

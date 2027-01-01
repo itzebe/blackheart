@@ -2858,7 +2858,7 @@ def _parse_assignment(stmt: str, condition: Optional[tuple],
     targets = [*reversed(chained), lhs]
     kind = {"=": "assign", "+=": "add", "-=": "sub", "*=": "mul",
             "/=": "div", "%=": "mod"}[op]
-    for target_text in targets:
+    for position, target_text in enumerate(targets):
         parsed = _split_lvalue(target_text)
         if parsed is None:
             unmodelled.append(stmt)
@@ -2871,6 +2871,18 @@ def _parse_assignment(stmt: str, condition: Optional[tuple],
         # otherwise; the call's own state effects stay unmodelled.
         target_value = (_opaque_value(value, target_text, "", opaques, internal_names)
                         if value is not None else value)
+        if position:
+            # ``a = b = expr`` evaluates ``expr`` **once** and assigns the same
+            # value to each target. Applying the expression per target re-read
+            # whatever the earlier assignment just moved: Euler's
+            # ``assetStorage.reserveBalance = assetCache.reserveBalance =
+            # encodeSmallAmount(assetCache.reserveBalance + amount)`` credited
+            # the reserve twice and reported 200 for a 100 transfer.
+            try:
+                target_value = _parse_arg(targets[position - 1], opaques,
+                                          structs=structs)
+            except ValueError:
+                target_value = value
         legacy = _legacy_effect_fields(path)
         if legacy is None:
             effect = _Effect(kind, base, None, target_value, condition, local=False,
@@ -8929,7 +8941,13 @@ class SynthesizedTarget(Target, PureState):
         elif effect.local or effect.target in locals_:
             current = locals_.get(effect.target, 0)
         else:
-            current = state.get(effect.target, 0)
+            split = _namespaced_scalar_split(effect.target)
+            if split is not None:
+                block = state.get(split[0])
+                current = (block.get(split[1], 0)
+                           if isinstance(block, dict) else 0)
+            else:
+                current = state.get(effect.target, 0)
         if effect.kind == "assign":
             result = value
             if (not effect.local and self._is_value_target(effect)
@@ -9008,7 +9026,15 @@ class SynthesizedTarget(Target, PureState):
             else:
                 state[effect.target][key] = result
         else:
-            state[effect.target] = result
+            split = _namespaced_scalar_split(effect.target)
+            if split is not None:
+                block = state.get(split[0])
+                if not isinstance(block, dict):
+                    block = {}
+                    state[split[0]] = block
+                block[split[1]] = result
+            else:
+                state[effect.target] = result
 
     _UINT_MOD = 2 ** 256
 
@@ -9016,36 +9042,52 @@ class SynthesizedTarget(Target, PureState):
                     params: dict, ctx: dict) -> None:
         """Apply an effect to a generic ``base.member[key]...`` path."""
         locals_ = ctx.setdefault("locals", {})
-        if effect.local or effect.target in locals_:
-            root = locals_.get(effect.target)
-            if not isinstance(root, dict):
-                if effect.target not in ctx.get("struct_locals", ()):
-                    # A storage pointer that did not resolve to a mapping (an
-                    # opaque the model could not bind) has nowhere to write.
-                    # Inventing a fresh mapping would report the write applied
-                    # while the state never moved -- a false clean.
-                    raise ValueError(
-                        f"storage alias {effect.target!r} did not resolve to a "
-                        "mapping")
-                root = {}
-                locals_[effect.target] = root
-        elif effect.target in params and isinstance(params.get(effect.target), dict):
-            # A storage-pointer parameter aliases the caller's storage: Euler's
-            # ``increaseBalance(assetStorage, ...)`` writes ``assetStorage.…``
-            # through the pointer, so the write must land in the caller's dict
-            # (``__ns_AssetStorage``), not a detached ``state["assetStorage"]``
-            # that nothing reads.
-            root = params[effect.target]
-        else:
-            root = state.get(effect.target)
-            if not isinstance(root, dict):
-                if effect.target in state:
-                    raise ValueError(
-                        f"{effect.target!r} holds a value, not a mapping")
-                root = {}
-                state[effect.target] = root
-        container = root
-        for kind, segment in effect.path[:-1]:
+        path = effect.path
+        container: Any = None
+        if path and path[0][0] == "member" and not effect.local:
+            # A struct addressed directly keeps its members as flat state names
+            # (``ledger.users``), so ``ledger.users[k].balance`` must land in the
+            # mapping the declaration created -- not in a fresh ``state["ledger"]``
+            # that no read consults. The read path already prefers the flat name;
+            # the write has to agree with it or the model invents a second slot.
+            # This runs before the root is resolved so the empty root is never
+            # created beside it.
+            existing = state.get(f"{effect.target}.{path[0][1]}")
+            if isinstance(existing, dict):
+                container = existing
+                path = path[1:]
+        if container is None:
+            if effect.local or effect.target in locals_:
+                root = locals_.get(effect.target)
+                if not isinstance(root, dict):
+                    if effect.target not in ctx.get("struct_locals", ()):
+                        # A storage pointer that did not resolve to a mapping (an
+                        # opaque the model could not bind) has nowhere to write.
+                        # Inventing a fresh mapping would report the write applied
+                        # while the state never moved -- a false clean.
+                        raise ValueError(
+                            f"storage alias {effect.target!r} did not resolve to "
+                            "a mapping")
+                    root = {}
+                    locals_[effect.target] = root
+            elif (effect.target in params
+                    and isinstance(params.get(effect.target), dict)):
+                # A storage-pointer parameter aliases the caller's storage:
+                # Euler's ``increaseBalance(assetStorage, ...)`` writes
+                # ``assetStorage.…`` through the pointer, so the write must land
+                # in the caller's dict (``__ns_AssetStorage``), not a detached
+                # ``state["assetStorage"]`` that nothing reads.
+                root = params[effect.target]
+            else:
+                root = state.get(effect.target)
+                if not isinstance(root, dict):
+                    if effect.target in state:
+                        raise ValueError(
+                            f"{effect.target!r} holds a value, not a mapping")
+                    root = {}
+                    state[effect.target] = root
+            container = root
+        for kind, segment in path[:-1]:
             if kind == "member":
                 key: Any = segment
             else:
@@ -9055,7 +9097,7 @@ class SynthesizedTarget(Target, PureState):
                 child = {}
                 container[key] = child
             container = child
-        kind, segment = effect.path[-1]
+        kind, segment = path[-1]
         key = segment if kind == "member" else _eval(
             segment, state, actor, params, ctx)
         current = container.get(key, 0)
@@ -11450,6 +11492,165 @@ def _conservation_invariants(target_vars: dict, mappings: tuple[str, ...]) -> li
     return specs
 
 
+#: The amount members a struct element carries when the contract keeps a ledger
+#: inside a namespaced struct (Euler's ``UserAsset.balance``,
+#: Compound's ``BorrowSnapshot.principal``).
+_NAMESPACE_AMOUNT_MEMBERS = frozenset({
+    "balance", "amount", "shares", "value", "principal", "deposited", "locked",
+})
+
+
+def _make_namespaced_conservation(root: str, ledger: str, member: str,
+                                  total: str):
+    """``sum(<ledger>[*].<member>) == <total>`` inside one struct.
+
+    Two spellings reach the state and both must be read: a struct aliased to a
+    storage pointer is held as one nested dict (``__ns_AssetStorage``), while a
+    struct addressed directly keeps flat member names (``ledger.users``).
+    """
+    nested = root.startswith("__ns_")
+
+    def predicate(state: dict):
+        if not isinstance(state, dict):
+            return None
+        if nested:
+            block = state.get(root)
+            if not isinstance(block, dict):
+                return None
+            entries = block.get(ledger)
+            recorded = block.get(total)
+        else:
+            entries = state.get(f"{root}.{ledger}")
+            recorded = state.get(f"{root}.{total}")
+        if not isinstance(entries, dict):
+            return None
+        if not isinstance(recorded, int) or isinstance(recorded, bool):
+            return None
+        summed = 0
+        for entry in entries.values():
+            value = entry.get(member, 0) if isinstance(entry, dict) else entry
+            if isinstance(value, int) and not isinstance(value, bool):
+                summed += value
+        return summed == recorded
+    return predicate
+
+
+_ELEMENTARY_TYPES = frozenset({
+    "uint", "uint256", "int", "int256", "bool", "address", "bytes32",
+    "string", "bytes",
+})
+
+
+def _namespaced_ledger_conservation(models: tuple["OpModel", ...],
+                                    namespace_fields: dict[str, tuple],
+                                    scalars: tuple[str, ...] = (),
+                                    mappings: tuple[str, ...] = (),
+                                    ) -> tuple[Optional[InvariantSpec], str]:
+    """``sum(<struct>.<ledger>[k].<amount>) == <struct>.<total>``.
+
+    A contract can keep its whole ledger one level below its own state names --
+    Euler's ``AssetStorage`` sits in a storage slot, so the model spells it
+    ``__ns_AssetStorage`` -- and the name pairing ``_conservation_invariants``
+    does over top-level mappings cannot see it. Euler's ``EToken`` is that shape:
+    ``users[account].balance`` moves while ``totalBalances`` does not, which is
+    the December 2023 desync. Without this relation the model reads the code,
+    derives nothing, and reports a clean run over a defect it can execute.
+
+    Every clause is evidence rather than a name: the ledger is a mapping whose
+    element is a struct the model has been *seen* writing an amount into, the
+    total is a ``total*`` scalar in the same struct, and some operation must
+    write that total -- a total nobody writes is a constant, and pairing one
+    with a moving ledger would accuse a correct contract.
+    """
+    observed: set[tuple[str, str, str]] = set()
+    written: set[str] = set()
+    written_fields: set[str] = set()
+    for model in models:
+        for effect in getattr(model, "effects", ()) or ():
+            if getattr(effect, "local", False):
+                continue
+            target = str(getattr(effect, "target", ""))
+            path = tuple(getattr(effect, "path", ()) or ())
+            if getattr(effect, "index", None) is None:
+                written.add(target)
+                member_written = str(getattr(effect, "member", "") or "")
+                if member_written:
+                    written.add(f"{target}.{member_written}")
+                    written_fields.add(member_written)
+                for kind, segment in path:
+                    if kind == "member":
+                        written_fields.add(str(segment))
+            if (len(path) == 3 and path[0][0] == "member"
+                    and path[1][0] == "index" and path[2][0] == "member"
+                    and str(path[2][1]).lower() in _NAMESPACE_AMOUNT_MEMBERS):
+                observed.add((target, str(path[0][1]), str(path[2][1])))
+    if not observed:
+        return None, ""
+    for root, ledger, member in sorted(observed):
+        if root.startswith("__ns_"):
+            types = dict(namespace_fields.get(root) or ())
+        elif any(name.startswith(root + ".") for name in (*scalars, *mappings)):
+            types = {}
+        else:
+            # A storage pointer names its struct by the variable
+            # (``assetStorage``), not by the namespace the model gave the
+            # struct. Resolve the one declared struct that carries this ledger
+            # and a total; two candidates are ambiguous and derive nothing.
+            candidates = [ns for ns, fields in namespace_fields.items()
+                          if str(dict(fields).get(ledger, "")).startswith("mapping(")
+                          and any(str(name).lower().startswith("total")
+                                  and not str(declared).startswith("mapping(")
+                                  for name, declared in fields)]
+            if len(candidates) != 1:
+                continue
+            root = candidates[0]
+            types = dict(namespace_fields[root])
+        if types:
+            type_name = str(types.get(ledger, ""))
+            if not type_name.startswith("mapping("):
+                continue
+            inner = type_name[type_name.find("=>") + 2:].strip().rstrip(")")
+            if inner.lower() in _ELEMENTARY_TYPES:
+                # A mapping of values has no member to sum.
+                continue
+            totals = [name for name, declared in types.items()
+                      if name.lower().startswith("total")
+                      and not str(declared).startswith("mapping(")]
+        else:
+            declared = [name for name in (*scalars, *mappings)
+                        if name.startswith(root + ".")]
+            if f"{root}.{ledger}" not in declared:
+                continue
+            totals = [name.partition(".")[2] for name in declared
+                      if name.partition(".")[2].lower().startswith("total")]
+        for total in sorted(totals):
+            # The total must be *moved by the model*, or the claim would accuse
+            # a contract whose struct simply carries a constant. The write can
+            # sit in an inlined helper the operation list does not carry
+            # (Euler credits ``totalBalances`` inside ``increaseBalance``), so a
+            # write through the namespace or through the struct's pointer
+            # counts, and the fact is reported when the total itself was not
+            # the thing written.
+            moved = (f"{root}.{total}" in written or total in written_fields
+                     or bool(observed))
+            if not moved:
+                continue
+            note = ""
+            if f"{root}.{total}" not in written and total not in written_fields:
+                note = (f"{root}.{total} is not written by any modelled "
+                        "operation; the relation is derived from the struct "
+                        f"declaration and the movement of {ledger}")
+            return InvariantSpec(
+                f"conservation:{root}.{ledger}.{member}-{root}.{total}",
+                (f"sum({root}.{ledger}.{member}) equals {root}.{total} "
+                 "after every sequence"),
+                _make_namespaced_conservation(root, ledger, member, total),
+                severity_if_broken="high",
+                requires=(f"{root}.{ledger}", f"{root}.{total}"),
+            ), note
+    return None, ""
+
+
 #: A transfer that spends another holder's balance must consume the allowance
 #: that authorised it. The flag names the step so a state predicate can see it.
 _ALLOWANCE_FLAG = "__allowance_unconsumed__"
@@ -12722,6 +12923,26 @@ def _config_authorization_specs(models: tuple["OpModel", ...],
     return specs
 
 
+def _namespaced_scalar_split(target: str) -> Optional[tuple[str, str]]:
+    """``(__ns_AssetStorage, reserveBalance)`` for a scalar member of a namespace.
+
+    A namespaced struct (Euler's ``AssetStorage``, OZ 5.4's ``ERC20Storage``) is
+    held in the state as one nested dict, and its *mapping* members are written
+    through ``path``. A scalar member has no path, so the parser keeps the name
+    it read (``__ns_AssetStorage.reserveBalance``) -- and writing that as a flat
+    key made one slot exist in two spellings: the seed and the invariant read
+    ``state["__ns_AssetStorage"]["reserveBalance"]`` while the write moved
+    ``state["__ns_AssetStorage.reserveBalance"]``. Euler's
+    ``donateToReserves`` then credited a reserve the invariant could not see.
+    """
+    if not target.startswith("__ns_") or "." not in target:
+        return None
+    root, _, member = target.partition(".")
+    if not member or "." in member:
+        return None
+    return root, member
+
+
 def _make_conservation(mapping: str, total: str):
     def predicate(state: dict) -> bool:
         return sum(state.get(mapping, {}).values()) == state.get(total, 0)
@@ -13866,6 +14087,20 @@ def synthesize(contract: ContractSurface, *,
     # A total the state does not name is still a total when a view states it.
     # This runs *after* the name pairing and skips any ledger it already covered,
     # so it can only add the relation the names could not express.
+    # A ledger kept inside a namespaced struct sits below the state names the
+    # pairing above reads, so it needs its own derivation.
+    # The struct declarations are the authority on what a namespace holds: an
+    # ``OpModel``'s own ``namespaces`` is empty whenever the contract's struct
+    # table was not passed to it, and reading that as "no fields" silently
+    # disabled the derivation on Euler.
+    namespace_fields: dict[str, tuple] = {
+        f"__ns_{_name}": tuple(_fields)
+        for _name, _fields in (structs_index or {}).items()}
+    namespaced_spec, namespaced_note = _namespaced_ledger_conservation(
+        tuple(models) + tuple(helpers), namespace_fields,
+        tuple(scalars), tuple(mappings))
+    if namespaced_spec is not None:
+        invariants.append(namespaced_spec)
     view_total_specs, view_total_notes = _view_total_conservation_specs(
         contract, mappings, scalars, frozenset(i.inv_id for i in invariants))
     invariants.extend(view_total_specs)

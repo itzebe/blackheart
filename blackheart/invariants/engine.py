@@ -68,6 +68,11 @@ class InvariantSpec:
         the whole state first and then against ``state[scope]``.
         """
         def _resolves(node: Any, path: str) -> bool:
+            # A state that spells a struct member with a dot (``ledger.total``)
+            # carries the name literally, so the whole path wins before the
+            # split -- otherwise a real member read as an absent one.
+            if isinstance(node, dict) and path in node:
+                return True
             for part in path.split("."):
                 if not isinstance(node, dict) or part not in node:
                     return False
