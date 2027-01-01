@@ -474,18 +474,45 @@ def registered_tool_names() -> set:
     return names
 
 
+#: The install roots a *non-venv* recipe writes into, and the registry family
+#: each one owns. A ``cargo install --root ~/.blackheart/cargo`` lands the tool in
+#: ``cargo/bin``, which is not a venv, so the venv rule alone read every cargo
+#: tool as "a dependency claiming a registry name" and refused to link it:
+#: ``cargo-audit`` 0.22.1 built and ran from ``~/.blackheart/cargo/bin`` while
+#: ``ensure_tool`` reported "the installer exited 0 but cargo-audit still does
+#: not resolve" and ``tools verify`` reported it missing (measured 2026-12-31).
+_ROOT_FAMILIES: tuple[tuple[Path, dict[str, str]], ...] = (
+    (CARGO_ROOT, CARGO_CRATES),
+)
+
+
+def _owned_names(directory: Path, registered: set) -> set:
+    """The registry names this install directory is allowed to claim.
+
+    A venv may only claim the registry name it *is*, and a package manager's
+    root may only claim the tools its own recipe family installs there -- so a
+    dependency's console script named after another registered tool is still
+    never linked.
+    """
+    owned = {tool for tool in registered if venv_path(tool) == directory.parent}
+    for root, family in _ROOT_FAMILIES:
+        if directory.parent == root:
+            owned |= {tool for tool in family if tool in registered}
+    return owned
+
+
 def _link_binaries(directory: Path) -> None:
     """Make every executable in ``directory`` resolvable through ``BIN_ROOT``.
 
     A venv may only claim the registry name it *is*: a script named after another
-    registered tool is a dependency, and linking it shadows that tool.
+    registered tool is a dependency, and linking it shadows that tool. A package
+    manager's own root claims the tools its recipe family installs there.
     """
     if not directory.is_dir():
         return
     BIN_ROOT.mkdir(parents=True, exist_ok=True)
     registered = registered_tool_names()
-    owned = {tool for tool in registered
-             if venv_path(tool) == directory.parent}
+    owned = _owned_names(directory, registered)
     for entry in directory.iterdir():
         if entry.name.casefold().startswith(_NEVER_LINKED_PREFIXES):
             continue

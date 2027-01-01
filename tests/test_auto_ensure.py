@@ -710,3 +710,34 @@ def test_a_venvs_own_tool_is_still_linked(monkeypatch, tmp_path):
                         lambda tool: venvs / {"wake": "wake"}.get(tool, tool))
     _ensure._link_binaries(wake_bin)
     assert (bin_root / "wake").is_symlink()
+
+
+def test_a_package_manager_root_links_its_own_tools_into_the_bin_root(tmp_path, monkeypatch):
+    """``cargo install --root`` is not a venv, and its tools must still resolve.
+
+    Measured 2026-12-31: `cargo install --root ~/.blackheart/cargo --locked
+    cargo-audit` built 0.22.1 and ran from ``cargo/bin``, while `ensure_tool`
+    reported "the installer exited 0 but cargo-audit still does not resolve" and
+    `tools verify` reported it missing -- the venv ownership rule read every cargo
+    tool as a dependency claiming a registry name. The root now owns its family,
+    and a dependency's registered-name script is still never linked.
+    """
+    from blackheart.toolchain import ensure as E
+
+    root = tmp_path / "cargo"
+    (root / "bin").mkdir(parents=True)
+    tool = root / "bin" / "cargo-audit"
+    tool.write_text("#!/bin/sh\nexit 0\n")
+    tool.chmod(0o755)
+    impostor = root / "bin" / "bandit"
+    impostor.write_text("#!/bin/sh\nexit 0\n")
+    impostor.chmod(0o755)
+
+    monkeypatch.setattr(E, "BIN_ROOT", tmp_path / "linked")
+    monkeypatch.setattr(E, "CARGO_ROOT", root)
+    monkeypatch.setattr(E, "_ROOT_FAMILIES", ((root, E.CARGO_CRATES),))
+    E._link_binaries(root / "bin")
+
+    linked = tmp_path / "linked"
+    assert (linked / "cargo-audit").is_symlink(), "the tool the recipe installed"
+    assert not (linked / "bandit").exists(), "a dependency never claims a tool's name"
