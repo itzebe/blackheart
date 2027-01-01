@@ -15,7 +15,7 @@ from dataclasses import dataclass
 from datetime import date
 import sys
 from pathlib import Path
-from typing import Iterable, Optional
+from typing import Iterable, Optional, TextIO
 
 from ..pipeline import PipelineConfig, run_source_pipeline
 from .corpus import Case, CaseResult, Outcome, Scorecard, case_invariants, classify
@@ -228,7 +228,7 @@ def _steps(result: object) -> int:
 
 def run_all(cases: Iterable[Case], root: str | Path,
             workdir: Optional[Path] = None, *, progress: bool = False,
-            stream: Optional[object] = None) -> Scorecard:
+            stream: Optional[TextIO] = None) -> Scorecard:
     """Run every case, optionally narrating each one as it starts and ends.
 
     The start line is load-bearing: a case is modelled and searched on real
