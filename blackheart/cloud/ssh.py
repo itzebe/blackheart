@@ -114,3 +114,67 @@ def probe_from_env(*, runner: Optional[Callable[[list[str]], str]] = None) -> Op
     if target is None:
         return None
     return target.probe(runner=runner)
+
+
+def _transport(target: "SSHTarget", timeout: int = 30):
+    """A connected transport for the gateway: the username IS the credential."""
+    try:
+        import paramiko  # noqa: PLC0415 - optional client, never a dependency
+    except Exception as exc:  # noqa: BLE001
+        raise SSHUnavailable(
+            "no ssh client on this host: install openssh-client, or `pip install paramiko`"
+        ) from exc
+    transport = paramiko.Transport((target.host, target.port))
+    transport.start_client(timeout=timeout)
+    transport.auth_none(target.user)
+    return transport
+
+
+def upload_tree(target: "SSHTarget", local_root: str, remote_root: str,
+                *, exclude: tuple[str, ...] = (".git", "__pycache__", "node_modules")) -> int:
+    """Copy a tree to the machine. Returns the number of files sent.
+
+    In-process engines need the *source* on the box, not only the binaries, so
+    this is the half that makes a Python search runnable there.
+    """
+    import os
+    from pathlib import Path
+
+    try:
+        import paramiko  # noqa: PLC0415
+    except Exception as exc:  # noqa: BLE001
+        raise SSHUnavailable("no sftp client: install paramiko") from exc
+
+    transport = _transport(target)
+    sent = 0
+    try:
+        sftp = paramiko.SFTPClient.from_transport(transport)
+
+        def ensure(path: str) -> None:
+            cur = ""
+            for part in path.strip("/").split("/"):
+                cur += "/" + part
+                try:
+                    sftp.stat(cur)
+                except IOError:
+                    sftp.mkdir(cur)
+
+        ensure(remote_root)
+        for dirpath, dirnames, filenames in os.walk(local_root):
+            dirnames[:] = [d for d in dirnames if d not in exclude]
+            rel = os.path.relpath(dirpath, local_root)
+            remote_dir = remote_root if rel == "." else f"{remote_root}/{rel}"
+            ensure(remote_dir)
+            for name in filenames:
+                src = Path(dirpath) / name
+                try:
+                    if src.stat().st_size > 8_000_000:
+                        continue
+                    sftp.put(str(src), f"{remote_dir}/{name}")
+                    sent += 1
+                except (IOError, OSError):
+                    continue
+        sftp.close()
+    finally:
+        transport.close()
+    return sent
