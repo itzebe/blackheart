@@ -366,7 +366,7 @@ def test_a_run_narrates_each_case_before_it_starts(tmp_path, capsys):
     try:
         with pytest.raises(KeyboardInterrupt):
             bench_run.run_all([_case(id="killed-case")], tmp_path, progress=True,
-                              stream=sys.stderr)
+                              stream=sys.stderr, isolate=False)
     finally:
         bench_run.run_case = original
 
@@ -374,3 +374,54 @@ def test_a_run_narrates_each_case_before_it_starts(tmp_path, capsys):
     captured = capsys.readouterr()
     assert "killed-case" in captured.err and "running" in captured.err, captured.err
     assert captured.out == "", "a machine-readable run keeps stdout pure"
+
+
+def test_a_case_the_host_kills_is_a_recorded_verdict(tmp_path):
+    """A killed case is HOST_KILLED with its signal, and the run continues.
+
+    Measured on the execution machine: the Cream case reached 7.8 GB of a 7.9 GB
+    host and was OOM-killed, and the whole scorecard died with it -- one case
+    produced no verdict for any of the fifteen. The isolation is the fix, so the
+    test kills a real child process rather than pretending to.
+    """
+    from blackheart.benchmark import run as bench_run
+
+    killer = "import os, signal, sys\nos.kill(os.getpid(), signal.SIGKILL)\n"
+    case = _case(id="killed")
+    result = bench_run._isolated_run(case, tmp_path, None, program=killer)
+
+    assert result.case.id == "killed"
+    assert result.outcome is Outcome.HOST_KILLED, result
+    assert "signal 9" in result.reason, result.reason
+    assert "not a miss" in result.reason
+
+
+def test_a_worker_that_dies_without_a_verdict_is_an_error_not_a_hit(tmp_path):
+    from blackheart.benchmark import run as bench_run
+
+    crasher = "import sys\nsys.stderr.write('boom\\n')\nsys.exit(3)\n"
+    result = bench_run._isolated_run(_case(id="crash"), tmp_path, None, program=crasher)
+
+    assert result.outcome is Outcome.ERROR, result
+    assert "exited 3" in result.reason and "boom" in result.reason, result.reason
+
+
+def test_the_run_reports_every_case_even_when_one_is_killed(tmp_path):
+    """One case's death must not cost the others their verdict."""
+    from blackheart.benchmark import run as bench_run
+    from blackheart.benchmark.corpus import CaseResult
+
+    cases = [_case(id="good"), _case(id="killed")]
+    original = bench_run.run_case
+
+    def fake_run_case(case, root, *, workdir=None):
+        return CaseResult(case, Outcome.HIT, reason="reproduced")
+
+    bench_run.run_case = fake_run_case
+    try:
+        scorecard = bench_run.run_all(cases, tmp_path, isolate=False)
+    finally:
+        bench_run.run_case = original
+
+    assert [r.case.id for r in scorecard.results] == ["good", "killed"]
+    assert scorecard.hits == 2

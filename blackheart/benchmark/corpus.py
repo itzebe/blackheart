@@ -36,6 +36,10 @@ class Outcome(str, Enum):
     #: from its fix, so the case is not credited.
     FALSE_POSITIVE = "FALSE_POSITIVE"
     BUDGET_EXHAUSTED = "BUDGET_EXHAUSTED"
+    #: The host killed the process before it reached a verdict (a SIGKILL, an
+    #: OOM kill, a container reclaim). It is not a miss -- nothing about the
+    #: engine was established -- and it is never a clean result.
+    HOST_KILLED = "HOST_KILLED"
     UNMODELLED = "UNMODELLED"
     ERROR = "ERROR"
     #: The pinned source does not contain the function the incident was about.

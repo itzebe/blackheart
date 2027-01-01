@@ -13017,7 +13017,8 @@ def cmd_benchmark(args: argparse.Namespace) -> int:
     # A long case can be killed by the host, so the run narrates itself even
     # when its result is machine-readable: stdout stays pure JSON.
     scorecard = run_all(cases, root, progress=True,
-                        stream=sys.stderr if args.json else None)
+                        stream=sys.stderr if args.json else None,
+                        isolate=not getattr(args, "no_isolate", False))
     regressions = []
     if getattr(args, "baseline", ""):
         try:
@@ -21532,6 +21533,9 @@ def build_parser() -> argparse.ArgumentParser:
     bm.add_argument("--out", default="", help="scorecard path (.json; a .md is written beside it)")
     bm.add_argument("--title", default="Historical recall")
     bm.add_argument("--json", action="store_true", help="print the scorecard as JSON")
+    bm.add_argument("--no-isolate", action="store_true",
+                    help="run every case in this process (one case that the host "
+                         "kills then takes the whole scorecard with it)")
     bm.add_argument("--baseline", default="",
                     help="prior scorecard JSON; report any witness that disappeared")
     bm.add_argument("--fail-on-regression", action="store_true",

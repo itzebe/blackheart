@@ -9,11 +9,14 @@ arithmetic of counting.
 from __future__ import annotations
 
 import json
+import pickle
 import shutil
+import subprocess
+import sys
+import tempfile
 import time
 from dataclasses import dataclass
 from datetime import date
-import sys
 from pathlib import Path
 from typing import Iterable, Optional, TextIO
 
@@ -226,9 +229,68 @@ def _steps(result: object) -> int:
     return 0
 
 
+#: One case, run in its own process. It writes the result atomically only when
+#: it reached one, so a process the host killed leaves no half-written file for
+#: the parent to mistake for a verdict.
+_WORKER = (
+    "import os, pickle, sys\n"
+    "from blackheart.benchmark.run import run_case\n"
+    "task, out = sys.argv[1], sys.argv[2]\n"
+    "with open(task, 'rb') as fh:\n"
+    "    case, root, workdir = pickle.load(fh)\n"
+    "result = run_case(case, root, workdir=workdir)\n"
+    "with open(out + '.tmp', 'wb') as fh:\n"
+    "    pickle.dump(result, fh)\n"
+    "os.replace(out + '.tmp', out)\n"
+)
+
+
+def _host_killed(case: Case, signal_number: int, stderr: str) -> CaseResult:
+    tail = " / ".join(line for line in stderr.strip().splitlines()[-2:] if line)
+    return CaseResult(
+        case, Outcome.HOST_KILLED,
+        reason=(f"the host killed this case with signal {signal_number} before it "
+                f"reached a verdict; not a miss, not a clean result"
+                + (f" ({tail})" if tail else "")))
+
+
+def _isolated_run(case: Case, root: str | Path, workdir: Optional[Path], *,
+                  program: str = _WORKER) -> CaseResult:
+    """Run one case in a child process, so its death cannot take the run with it.
+
+    Measured on the execution machine (2027-01-01): the Cream case reached
+    7.8 GB of a 7.9 GB host and was OOM-killed, and the *whole* scorecard died
+    with it -- one unbounded case produced no verdict for any of the fifteen.
+    A child that is killed is now a `HOST_KILLED` row with the signal named, so
+    the other cases still report and the wall is evidence rather than silence.
+    """
+    with tempfile.TemporaryDirectory(prefix="blackheart-bench-") as tmp:
+        task = Path(tmp) / "case.pkl"
+        out = Path(tmp) / "result.pkl"
+        with task.open("wb") as fh:
+            pickle.dump((case, str(root), str(workdir) if workdir else None), fh)
+        try:
+            proc = subprocess.run(
+                [sys.executable, "-c", program, str(task), str(out)],
+                capture_output=True, text=True)
+        except OSError as exc:  # no interpreter to spawn: report, never guess
+            return CaseResult(case, Outcome.ERROR,
+                              reason=f"could not start a worker: {type(exc).__name__}: {exc}")
+        if out.exists():
+            with out.open("rb") as fh:
+                return pickle.load(fh)
+        if proc.returncode < 0:
+            return _host_killed(case, -proc.returncode, proc.stderr)
+        tail = " / ".join(line for line in proc.stderr.strip().splitlines()[-2:] if line)
+        return CaseResult(
+            case, Outcome.ERROR,
+            reason=(f"the worker exited {proc.returncode} without a verdict"
+                    + (f": {tail}" if tail else "")))
+
+
 def run_all(cases: Iterable[Case], root: str | Path,
             workdir: Optional[Path] = None, *, progress: bool = False,
-            stream: Optional[TextIO] = None) -> Scorecard:
+            stream: Optional[TextIO] = None, isolate: bool = True) -> Scorecard:
     """Run every case, optionally narrating each one as it starts and ends.
 
     The start line is load-bearing: a case is modelled and searched on real
@@ -243,7 +305,11 @@ def run_all(cases: Iterable[Case], root: str | Path,
     for case in cases:
         if progress:
             print(f"{case.id:<28} running", file=out, flush=True)
-        result = run_case(case, root, workdir=(workdir / case.id) if workdir else None)
+        case_workdir = (workdir / case.id) if workdir else None
+        if isolate:
+            result = _isolated_run(case, root, case_workdir)
+        else:
+            result = run_case(case, root, workdir=case_workdir)
         scorecard.results.append(result)
         if progress:
             print(f"{case.id:<28} {result.outcome.value:<18} {result.reason[:70]}",
