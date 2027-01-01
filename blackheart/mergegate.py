@@ -293,21 +293,28 @@ def attribute_failure(
     revert looks like a repair and is not one. The boundary between a green run
     and a red one is the only attribution a machine may act on.
     """
+    red: list[str] = []
+    saw_green = False
     walker: Optional[str] = sha
     for _ in range(depth):
         if walker is None:
-            return None, None, None
+            break
         run = gh.newest_run(walker)
-        parent = gh.commit_parent(walker)
-        parent_run = gh.newest_run(parent) if parent else None
+        if run is not None and run.conclusion == "success":
+            saw_green = True
+            break
         if run is not None and run.conclusion == "failure":
-            if parent_run is not None and parent_run.conclusion == "success":
-                return walker, run, "success"
-        elif run is not None and run.conclusion == "success":
-            # The history is green from here back; no boundary lies above it.
-            return None, None, None
-        walker = parent
-    return None, None, None
+            red.append(walker)
+        walker = gh.commit_parent(walker)
+    if not saw_green or not red:
+        # Nothing green in the window: there is no boundary to attribute to.
+        return None, None, None
+    # The oldest failing commit in the contiguous red stretch: the newest change
+    # after the last known-green commit. A commit in between with *no* run (a
+    # merge that predates the gate's own dispatch) is not evidence of green, so
+    # it is walked past rather than treated as a boundary.
+    culprit = red[-1]
+    return culprit, gh.newest_run(culprit), "success"
 
 
 MAX_ATTRIBUTION_DEPTH = 8

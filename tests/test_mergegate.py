@@ -313,6 +313,33 @@ def test_attribution_skips_a_commit_that_has_no_run():
     assert git.called("revert --no-edit " + culprit)
 
 
+def test_attribution_walks_past_a_merge_that_has_no_run_at_all():
+    """A merge made before the gate started dispatching has no run; that is not green.
+
+    Measured on this repository: the probe commit's parent was a merge with no
+    `ci` run at all, so a rule that required the parent's run to be green found
+    no boundary and escalated on a breakage it could attribute perfectly well.
+    """
+    head, no_run, culprit, good = "e" * 40, "f" * 40, "g" * 40, "h" * 40
+    transcript = Transcript([
+        ("repo view", Completed(0, json.dumps({"defaultBranchRef": {"name": "main"}}))),
+        ("git/ref/heads/main", Completed(0, json.dumps({"object": {"sha": head}}))),
+        _commit(head, no_run), _commit(no_run, culprit), _commit(culprit, good),
+        _run_list(head, "failure", 9), _run_list(culprit, "failure", 8),
+        _run_list(good, "success", 7),
+        ("git/ref/heads/rescue/", Completed(1, "", "not found")),
+        ("run view", _rerun_views("failure")),
+        ("run rerun 9", Completed(0, "rerun")),
+        ("pr create", Completed(0, "https://github.com/o/r/pull/47")),
+    ])
+    git = Transcript()
+    decision = mergegate.rescue_main(
+        Gh("o/r", transcript, sleep=lambda _s: None), git=Git(".", git), wait_minutes=1)
+    assert decision.action == REVERT
+    assert git.called("revert --no-edit " + culprit)
+    assert not git.called("revert --no-edit " + head)
+
+
 def test_a_history_that_is_red_all_the_way_back_escalates():
     """No green-to-red boundary means no attribution, and a machine may not guess."""
     shas = ["e" * 40, "f" * 40, "g" * 40, "h" * 40, "i" * 40, "j" * 40, "k" * 40, "l" * 40, "m" * 40]
