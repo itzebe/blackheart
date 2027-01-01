@@ -354,7 +354,7 @@ def cmd_chains(args: argparse.Namespace) -> int:
 
 @_fixture_command
 def cmd_fuzz(args: argparse.Namespace) -> int:
-    _refused = _refuse_local_work("fuzz")
+    _refused = _refuse_local_work("fuzz", args)
     if _refused is not None:
         return _refused
     target = _make_target(args.target)
@@ -455,7 +455,7 @@ def cmd_cargo_repro(args: argparse.Namespace) -> int:
 
 
 def cmd_campaign(args: argparse.Namespace) -> int:
-    _refused = _refuse_local_work("campaign")
+    _refused = _refuse_local_work("campaign", args)
     if _refused is not None:
         return _refused
     profile = _load_profile(args.profile)
@@ -1420,7 +1420,7 @@ def cmd_hunt(args: argparse.Namespace) -> int:
     introduces no new engine: every stage calls a tested module and the result
     carries that module's own verdict.
     """
-    _refused = _refuse_local_work("hunt")
+    _refused = _refuse_local_work("hunt", args)
     if _refused is not None:
         return _refused
     from .hunt import HuntConfig, hunt
@@ -1763,7 +1763,7 @@ def cmd_crew(args: argparse.Namespace) -> int:
     separate verifier unit, not a new search engine. A unit's result is carried
     verbatim and the aggregate verdict is never stronger than the weakest unit.
     """
-    _refused = _refuse_local_work("crew")
+    _refused = _refuse_local_work("crew", args)
     if _refused is not None:
         return _refused
     from .crew import CrewConfig, CrewError, plan_mission, run_crew
@@ -3606,7 +3606,7 @@ def cmd_recruit_plan(args: argparse.Namespace) -> int:
 
 def cmd_recruit_run(args: argparse.Namespace) -> int:
     """Plan, materialize the in-scope repository read-only, and run the mission."""
-    _refused = _refuse_local_work("recruit")
+    _refused = _refuse_local_work("recruit", args)
     if _refused is not None:
         return _refused
     from .recruit import recruit_run
@@ -6692,7 +6692,7 @@ def cmd_loop(args: argparse.Namespace) -> int:
     the loop is demonstrated and tested. Without a script or a configured provider
     it returns ``NO_PROVIDER`` and runs nothing.
     """
-    _refused = _refuse_local_work("loop")
+    _refused = _refuse_local_work("loop", args)
     if _refused is not None:
         return _refused
     from .budget import Budget
@@ -6791,7 +6791,7 @@ def cmd_drive(args: argparse.Namespace) -> int:
     It also routes to a read-only transaction replay (``--tx``) and a
     decompiled surface (``--decompiled``) instead of a source tree.
     """
-    _refused = _refuse_local_work("drive")
+    _refused = _refuse_local_work("drive", args)
     if _refused is not None:
         return _refused
     from .drive import drive
@@ -6862,7 +6862,7 @@ def cmd_autonomy(args: argparse.Namespace) -> int:
     from the spec. The mission refuses a target outside the scope, stops when
     the budget is spent, and never reports a lead as a confirmed finding.
     """
-    _refused = _refuse_local_work("autonomy")
+    _refused = _refuse_local_work("autonomy", args)
     if _refused is not None:
         return _refused
     from .autonomy import load_mission_spec, run_mission
@@ -7542,6 +7542,7 @@ def cmd_brain(args: argparse.Namespace) -> int:
 
 
 def cmd_bugfactory(args: argparse.Namespace) -> int:
+    _ready_source_tools(args)
     """Create bugs in an ingested tree and score the engine on them.
 
     A mutant the engine catches is evidence an invariant family is sensitive to
@@ -11956,7 +11957,27 @@ def _exact_handoff(command: str) -> str:
     )
 
 
-def _refuse_local_work(command: str):
+def _ready_source_tools(args) -> None:
+    """Provision the detected stack's tools before this command reads the tree.
+
+    A toolchain is a property of the tree, not of the command that opened it, so
+    every command that reads a source tree runs the same preflight: the stack's
+    missing tools install through the pinned recipes, and anything no recipe can
+    provide is named with its reason. It never refuses and never raises -- a
+    missing tool is a gap the run's own verdict carries, and installation is not
+    execution.
+    """
+    source = (getattr(args, "source", "") or "").strip() if args is not None else ""
+    if not source:
+        return
+    from .toolchain.preflight import prepare_source, summary_line
+
+    line = summary_line(prepare_source(source))
+    if line:
+        print(f"# {line}", file=sys.stderr)
+
+
+def _refuse_local_work(command: str, args=None):
     """Refuse a heavy command that must run on the machine; ``None`` means go.
 
     A repository that declares cloud execution (``.blackheart-cloud.json``) runs
@@ -11971,6 +11992,8 @@ def _refuse_local_work(command: str):
 
     message = require_cloud_execution(command)
     if message is None:
+        # The work runs here, so the tree's toolchain is provisioned here.
+        _ready_source_tools(args)
         return None
     ready = _machine_ready_for_work(command)
     if ready:
@@ -13219,7 +13242,7 @@ def cmd_benchmark(args: argparse.Namespace) -> int:
 
 def cmd_mission(args: argparse.Namespace) -> int:
     """Run the source pipeline and leave a resumable mission artifact."""
-    _refused = _refuse_local_work("mission")
+    _refused = _refuse_local_work("mission", args)
     if _refused is not None:
         return _refused
     from .mission import run_mission
@@ -13380,7 +13403,7 @@ def cmd_mission(args: argparse.Namespace) -> int:
 
 def cmd_driver(args: argparse.Namespace) -> int:
     """One mission: authorization -> hunt -> adversary -> pipeline -> bounty gate."""
-    _refused = _refuse_local_work("driver")
+    _refused = _refuse_local_work("driver", args)
     if _refused is not None:
         return _refused
     from .driver import DriverConfig, run_driver
@@ -13510,7 +13533,7 @@ def cmd_pipeline(args: argparse.Namespace) -> int:
     independently re-runs it, and an optional Foundry PoC proves it. A local run
     never claims a deployment binding.
     """
-    _refused = _refuse_local_work("pipeline")
+    _refused = _refuse_local_work("pipeline", args)
     if _refused is not None:
         return _refused
     from .pipeline import PipelineConfig, PipelineStage, run_pipeline, run_source_pipeline
@@ -14473,7 +14496,7 @@ def cmd_tactics(args: argparse.Namespace) -> int:
 
 def cmd_solve(args: argparse.Namespace) -> int:
     """Plan backwards from a refused guard, and certify the plan it produces."""
-    _refused = _refuse_local_work("solve")
+    _refused = _refuse_local_work("solve", args)
     if _refused is not None:
         return _refused
     from .pipeline import PipelineConfig, run_source_pipeline
@@ -15015,6 +15038,7 @@ def _corpus_readable(path: str) -> bool:
 
 
 def cmd_formulate(args: argparse.Namespace) -> int:
+    _ready_source_tools(args)
     """Derive how a codebase can be exploited, from the codebase itself."""
     from .formulate import FALSIFIED, formulate
 
@@ -15229,6 +15253,7 @@ def cmd_vfmath(args: argparse.Namespace) -> int:
 
 
 def cmd_unnamed(args: argparse.Namespace) -> int:
+    _ready_source_tools(args)
     """Derive what the code does not name: a relation, its oracle, its verdict."""
     from .relations import investigate, render_unnamed
     from .invariants.registry import make_target
@@ -15312,6 +15337,7 @@ def cmd_unnamed(args: argparse.Namespace) -> int:
 
 
 def cmd_relations(args: argparse.Namespace) -> int:
+    _ready_source_tools(args)
     """Derive a target's own state algebra and falsify it.
 
     Exit 0 when a relation is VALIDATED by the control, 1 when the search broke

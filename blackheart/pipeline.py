@@ -3824,7 +3824,8 @@ def _run_source_pipeline(config: PipelineConfig) -> PipelineResult:
         address=f"local:{config.contract_name or Path(config.source_path).name}",
         chain_id=0)
 
-    from .toolchain.ensure import auto_install_enabled, ensure_stack
+    from .toolchain.ensure import auto_install_enabled
+    from .toolchain.preflight import prepare_source
 
     auto = auto_install_enabled() if config.auto_install is None else config.auto_install
     if auto and not config.install_tools and not config.provision:
@@ -3832,7 +3833,9 @@ def _run_source_pipeline(config: PipelineConfig) -> PipelineResult:
         # the same plan ``ingest --install-tools`` uses, executed automatically so
         # a missing binary never ends a run as "not installed"; a tool no recipe
         # can provide is named in the stage and in the verdict, never hidden.
-        ensured = ensure_stack(config.source_path)
+        # The pipeline's own decision, not a second read of the environment:
+        # ``auto`` is already resolved from ``config.auto_install``.
+        ensured = prepare_source(config.source_path, install=True)
         result.provision = {"ensure": ensured}
         if ensured["unavailable"]:
             missing = ", ".join(f"{row['tool']} ({row['reason']})"
