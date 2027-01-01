@@ -71,6 +71,24 @@ The revert travels as its own pull request (`rescue/revert-<sha>`), so it passes
 the same gate as any other change: it merges itself when `ci` on its own head is
 green. Re-land the original change with the failure fixed.
 
+## Which commit is reverted
+
+`main` keeps moving while a red run is still finishing -- other changes merge
+behind the one that broke it -- so the head is usually *not* the commit that
+owns the verdict. Reverting the head would revert a change that did nothing and
+leave the breakage in place: a revert that looks like a repair and is not one.
+
+`attribute_failure` walks back from the head and returns the newest commit whose
+own `ci` failed while **its parent's** was green. That green-to-red boundary is
+the only attribution a machine may act on, and it is the commit that is
+reverted. The rescue branch is cut from the head, not from the culprit, so its
+diff carries only the culprit's revert and not every commit after it.
+
+A history that is red all the way back past the attribution depth (8 commits)
+has no boundary, so nothing is reverted and the run escalates with that
+sentence: a machine that keeps reverting is a machine that can walk `main` back
+through a week of work.
+
 ## Why a revert and not a repair
 
 A repair requires understanding the defect, and a workflow has none. It also
@@ -108,3 +126,24 @@ nothing to do; `1` refused; `3` waiting for a run that has not finished.
   the default branch, so the gate that runs is the one already on `main`; a pull
   request adding the gate is refused with that sentence and merged by hand,
   once. After it lands, nothing needs a person.
+- It cannot open a pull request at all until one repository setting is on:
+  **Settings → Actions → General → Workflow permissions → "Allow GitHub Actions
+  to create and approve pull requests"**. GitHub answers `GraphQL: GitHub Actions
+  is not permitted to create and approve pull requests` otherwise, and
+  `auto-pr` fails closed with that sentence. The setting is read and set only by
+  a repository administrator; no token the workflows hold can change it.
+
+## The merge verifies itself
+
+A merge performed with `GITHUB_TOKEN` raises **no `push` event** -- GitHub
+suppresses the events its own token causes -- so the merged result would never be
+verified on the default branch. Measured: a pull request merged at 07:03 had no
+`ci` run for its merge commit at all, so a change that was green on its pull
+request could redden `main` and nothing would notice until the next person
+pushed.
+
+The gate therefore starts that run itself when it is the one that merged
+(`gh workflow run ci --ref <default branch>`), and `rescue-main` is already
+listening for the result. `--out FILE` records the decision so the two events a
+pull request raises (its own, and the `workflow_run` that follows its `ci`)
+cannot start two runs for one merge.

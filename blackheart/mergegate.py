@@ -239,6 +239,7 @@ def rescue_decision(
     rerun_conclusion: Optional[str] = None,
     rescue_exists: bool = False,
     rerun_allowed: bool = True,
+    culprit_is_ancestor: bool = False,
 ) -> Decision:
     """Decide whether a red ``main`` is repaired by reverting its head commit.
 
@@ -250,7 +251,7 @@ def rescue_decision(
     """
     if not head_sha or not main_sha:
         return Decision(REFUSE, "the failing head or the current main head is unknown")
-    if head_sha != main_sha:
+    if head_sha != main_sha and not culprit_is_ancestor:
         return Decision(
             NOOP,
             f"main has moved to {main_sha[:8]}; the failing commit {head_sha[:8]} no "
@@ -279,6 +280,37 @@ def rescue_decision(
         f"ci failed twice on {head_sha[:8]} and its parent was green: reverting "
         "the commit restores the last known-good state",
     )
+
+
+def attribute_failure(
+    gh: "Gh", sha: str, *, depth: int = 8
+) -> "tuple[Optional[str], Optional[Run], Optional[str]]":
+    """The newest commit on the branch whose own ci failed while its parent's was green.
+
+    ``main`` keeps moving while a red run is still finishing, so the commit that
+    owns the verdict is usually not the head. Reverting the head would then
+    revert a change that did nothing, and leave the breakage in place -- the
+    revert looks like a repair and is not one. The boundary between a green run
+    and a red one is the only attribution a machine may act on.
+    """
+    walker: Optional[str] = sha
+    for _ in range(depth):
+        if walker is None:
+            return None, None, None
+        run = gh.newest_run(walker)
+        parent = gh.commit_parent(walker)
+        parent_run = gh.newest_run(parent) if parent else None
+        if run is not None and run.conclusion == "failure":
+            if parent_run is not None and parent_run.conclusion == "success":
+                return walker, run, "success"
+        elif run is not None and run.conclusion == "success":
+            # The history is green from here back; no boundary lies above it.
+            return None, None, None
+        walker = parent
+    return None, None, None
+
+
+MAX_ATTRIBUTION_DEPTH = 8
 
 
 def revert_branch_name(head_sha: str) -> str:
@@ -631,18 +663,13 @@ def rescue_main(
     run = gh.run_state(run_id) if run_id is not None else gh.newest_run(main_sha)
     if run is None:
         return Decision(REFUSE, "no ci run was found for the head of main")
-
-    parent = gh.commit_parent(main_sha)
-    parent_run = gh.newest_run(parent) if parent else None
-    parent_conclusion = parent_run.conclusion if parent_run else None
-    branch = revert_branch_name(main_sha)
+    failing_sha = run.head_sha or main_sha
 
     decision = rescue_decision(
-        head_sha=run.head_sha or main_sha,
+        head_sha=failing_sha,
         main_sha=main_sha,
         head_conclusion=run.conclusion,
-        parent_conclusion=parent_conclusion,
-        rescue_exists=gh.branch_exists(branch),
+        parent_conclusion=None,
         rerun_allowed=rerun_allowed,
     )
     if decision.action != RERUN:
@@ -656,21 +683,34 @@ def rescue_main(
     again = gh.wait_for_rerun(run.database_id, minutes=wait_minutes)
     if again is None:
         return Decision(WAIT, f"the re-run did not finish within {wait_minutes} minutes")
+    if again.conclusion == "success":
+        return Decision(NOOP, "the re-run passed: the failure was a flake, main is green")
 
+    culprit, culprit_run, parent_conclusion = attribute_failure(
+        gh, gh.head_sha(base) or main_sha
+    )
+    if culprit is None or culprit_run is None:
+        return Decision(
+            ESCALATE,
+            f"no commit on {base} is a green-to-red boundary: the history is red back "
+            f"past {MAX_ATTRIBUTION_DEPTH} commits, so reverting one would not restore green",
+        )
+    branch = revert_branch_name(culprit)
     decision = rescue_decision(
-        head_sha=main_sha,
+        head_sha=culprit,
         main_sha=gh.head_sha(base) or main_sha,
-        head_conclusion=again.conclusion,
+        head_conclusion=culprit_run.conclusion,
         parent_conclusion=parent_conclusion,
         rerun_conclusion=again.conclusion,
         rescue_exists=gh.branch_exists(branch),
+        culprit_is_ancestor=culprit != (gh.head_sha(base) or main_sha),
     )
     if decision.action != REVERT:
         return decision
 
     return _revert(
-        gh, git=git or Git(), base=base, bad_sha=main_sha, branch=branch,
-        failure_url=run_url(gh, run),
+        gh, git=git or Git(), base=base, bad_sha=culprit, from_sha=gh.head_sha(base) or main_sha,
+        branch=branch, failure_url=run_url(gh, run),
     )
 
 
@@ -678,9 +718,17 @@ def run_url(gh: Gh, run: Run) -> str:
     return f"https://github.com/{gh.repo}/actions/runs/{run.database_id}"
 
 
-def _revert(gh: Gh, *, git: Git, base: str, bad_sha: str, branch: str, failure_url: str) -> Decision:
-    """Revert the commit on its own branch, push it, and open its pull request."""
-    checked_out = git.checkout_branch_at(branch, bad_sha)
+def _revert(
+    gh: Gh, *, git: Git, base: str, bad_sha: str, branch: str, failure_url: str,
+    from_sha: Optional[str] = None,
+) -> Decision:
+    """Revert the commit on its own branch, push it, and open its pull request.
+
+    The branch is cut from the head, not from the commit being reverted: the
+    culprit may be several commits back, and a branch cut at it would carry a
+    diff that reverts every commit after it as well.
+    """
+    checked_out = git.checkout_branch_at(branch, from_sha or bad_sha)
     if not checked_out.ok:
         return Decision(ESCALATE, "the rescue branch could not be checked out: " + checked_out.stderr.strip())
     reverted = git.revert(bad_sha)

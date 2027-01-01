@@ -247,6 +247,109 @@ def test_the_rescue_branch_is_named_after_the_commit_it_reverts():
     assert mergegate.revert_branch_name("abcdef1234567") == "rescue/revert-abcdef1"
 
 
+def _run_list(sha: str, conclusion: str, run_id: int) -> tuple[str, Completed]:
+    return (
+        "run list --repo o/r --workflow ci --commit " + sha,
+        Completed(0, json.dumps([{"databaseId": run_id, "event": "push",
+                                  "status": "completed", "conclusion": conclusion,
+                                  "headSha": sha}])),
+    )
+
+
+def _commit(sha: str, parent: str) -> tuple[str, Completed]:
+    return (
+        "commits/" + sha,
+        Completed(0, json.dumps({"parents": [{"sha": parent}],
+                                 "commit": {"message": "a change at " + sha[:7]}})),
+    )
+
+
+def test_the_rescue_reverts_the_commit_that_broke_main_not_the_head():
+    """`main` keeps moving, so the head is usually not the commit that broke it.
+
+    Reverting the head would revert a change that did nothing and leave the
+    breakage in place: a revert that looks like a repair and is not one.
+    """
+    head, culprit, good = "e" * 40, "f" * 40, "g" * 40
+    transcript = Transcript([
+        ("repo view", Completed(0, json.dumps({"defaultBranchRef": {"name": "main"}}))),
+        ("git/ref/heads/main", Completed(0, json.dumps({"object": {"sha": head}}))),
+        _commit(head, culprit), _commit(culprit, good),
+        _run_list(head, "failure", 9), _run_list(culprit, "failure", 8),
+        _run_list(good, "success", 7),
+        ("git/ref/heads/rescue/", Completed(1, "", "not found")),
+        ("run view", _rerun_views("failure")),
+        ("run rerun 9", Completed(0, "rerun")),
+        ("pr create", Completed(0, "https://github.com/o/r/pull/45")),
+    ])
+    git = Transcript()
+    decision = mergegate.rescue_main(
+        Gh("o/r", transcript, sleep=lambda _s: None), git=Git(".", git), wait_minutes=1)
+    assert decision.action == REVERT
+    assert "fffffff" in decision.reason
+    # Cut from the head, so the branch carries only the culprit's revert.
+    assert git.called("checkout -B rescue/revert-fffffff " + head)
+    assert git.called("revert --no-edit " + culprit)
+    assert not git.called("revert --no-edit " + head)
+
+
+def test_attribution_skips_a_commit_that_has_no_run():
+    head, skipped, culprit, good = "e" * 40, "f" * 40, "g" * 40, "h" * 40
+    transcript = Transcript([
+        ("repo view", Completed(0, json.dumps({"defaultBranchRef": {"name": "main"}}))),
+        ("git/ref/heads/main", Completed(0, json.dumps({"object": {"sha": head}}))),
+        _commit(head, skipped), _commit(skipped, culprit), _commit(culprit, good),
+        _run_list(head, "failure", 9),
+        _run_list(culprit, "failure", 8), _run_list(good, "success", 7),
+        ("git/ref/heads/rescue/", Completed(1, "", "not found")),
+        ("run view", _rerun_views("failure")),
+        ("run rerun 9", Completed(0, "rerun")),
+        ("pr create", Completed(0, "https://github.com/o/r/pull/46")),
+    ])
+    git = Transcript()
+    decision = mergegate.rescue_main(
+        Gh("o/r", transcript, sleep=lambda _s: None), git=Git(".", git), wait_minutes=1)
+    assert decision.action == REVERT
+    assert git.called("revert --no-edit " + culprit)
+
+
+def test_a_history_that_is_red_all_the_way_back_escalates():
+    """No green-to-red boundary means no attribution, and a machine may not guess."""
+    shas = ["e" * 40, "f" * 40, "g" * 40, "h" * 40, "i" * 40, "j" * 40, "k" * 40, "l" * 40, "m" * 40]
+    responses = [
+        ("repo view", Completed(0, json.dumps({"defaultBranchRef": {"name": "main"}}))),
+        ("git/ref/heads/main", Completed(0, json.dumps({"object": {"sha": shas[0]}}))),
+        ("git/ref/heads/rescue/", Completed(1, "", "not found")),
+        ("run view", _rerun_views("failure")),
+        ("run rerun 9", Completed(0, "rerun")),
+    ]
+    for index, sha in enumerate(shas):
+        responses.append(_commit(sha, shas[index + 1] if index + 1 < len(shas) else "n" * 40))
+        responses.append(_run_list(sha, "failure", 20 - index))
+    responses.append(_run_list("n" * 40, "failure", 1))
+    git = Transcript()
+    decision = mergegate.rescue_main(
+        Gh("o/r", Transcript(responses), sleep=lambda _s: None), git=Git(".", git),
+        wait_minutes=1)
+    assert decision.action == ESCALATE
+    assert "green-to-red boundary" in decision.reason
+    assert not git.called("revert")
+
+
+def test_a_culprit_that_is_an_ancestor_is_reverted_rather_than_waved_through():
+    decision = mergegate.rescue_decision(
+        head_sha="f" * 40, main_sha="e" * 40, head_conclusion="failure",
+        parent_conclusion="success", rerun_conclusion="failure", culprit_is_ancestor=True,
+    )
+    assert decision.action == REVERT
+    # Without the flag the same shape is still "main has moved": no revert.
+    plain = mergegate.rescue_decision(
+        head_sha="f" * 40, main_sha="e" * 40, head_conclusion="failure",
+        parent_conclusion="success", rerun_conclusion="failure",
+    )
+    assert plain.action == NOOP
+
+
 # ---------------------------------------------------------------------------
 # The operations, driven by a recorded transcript
 # ---------------------------------------------------------------------------
@@ -348,8 +451,8 @@ def _rescue_ref():
 
     def answer():
         calls["n"] += 1
-        # Asked twice before the revert (both decisions) and once after the push.
-        if calls["n"] <= 2:
+        # Asked once before the revert (the decision) and once after the push.
+        if calls["n"] <= 1:
             return Completed(1, "", "not found")
         return Completed(0, json.dumps({"object": {"sha": "f" * 40}}))
 
