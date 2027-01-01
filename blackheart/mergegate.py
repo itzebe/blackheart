@@ -456,7 +456,7 @@ class Gh:
         payload = self.json_list(
             "run", "list", "--repo", self.repo, "--workflow", CI_WORKFLOW,
             "--commit", sha, "--limit", "20",
-            "--json", "databaseId,event,status,conclusion,headSha",
+            "--json", "databaseId,event,status,conclusion,headSha,attempt",
         )
         return [Run.from_gh(entry) for entry in payload]
 
@@ -518,7 +518,7 @@ class Gh:
     def run_state(self, run_id: int) -> Optional[Run]:
         payload = self.json(
             "run", "view", str(run_id), "--repo", self.repo,
-            "--json", "databaseId,event,status,conclusion,headSha,headBranch",
+            "--json", "databaseId,event,status,conclusion,headSha,headBranch,attempt",
         )
         return Run.from_gh(payload) if payload else None
 
