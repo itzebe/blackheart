@@ -606,7 +606,11 @@ def test_a_source_build_that_names_the_missing_python_header_installs_it_and_ret
     assert report["present"], report["reason"]
     apt = [c for c in calls if "apt-get" in " ".join(c)]
     assert apt, "the headers must be installed before the retry"
-    assert any("python3.13-dev" in c or "python3-dev" in c for c in apt)
+    # The versioned dev package is derived from the running interpreter, so the
+    # assertion must be too: CI runs a different Python than the machine the
+    # header gap was measured on.
+    expected = f"python3.{sys.version_info.minor}-dev"
+    assert any(expected in c or "python3-dev" in c for c in apt), (expected, apt)
     pip_calls = [c for c in calls if "pip" in " ".join(c) and "install" in " ".join(c)]
     assert len(pip_calls) == 2, "the same command is retried once, not replaced"
 
