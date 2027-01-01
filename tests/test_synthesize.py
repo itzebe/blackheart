@@ -3387,3 +3387,61 @@ def test_a_return_whose_value_is_an_external_call_is_still_refused():
 
     assert any("grantCompInternal" in line and "could not read" in line
                for line in report.unmodelled_statements), report.unmodelled_statements
+
+
+_CHAINED_ASSIGNMENT_LENS = """
+pragma solidity ^0.8.20;
+interface ISpeeds { function supplySpeed(address) external view returns (uint); }
+contract Lens {
+    ISpeeds public speeds;
+    function _speeds(address who) internal view returns (uint256, uint256) {
+        uint256 supplySpeed = 0;
+        uint256 borrowSpeed = 0;
+        (bool ok, bytes memory ret) = address(speeds).staticcall(
+            abi.encodeCall(ISpeeds.supplySpeed, (who))
+        );
+        if (ok) {
+            supplySpeed = borrowSpeed = abi.decode(ret, (uint256));
+        }
+        return (supplySpeed, borrowSpeed);
+    }
+    function metadata(address who) external view returns (uint256, uint256) {
+        (uint256 supplySpeed, uint256 borrowSpeed) = _speeds(who);
+        return (supplySpeed, borrowSpeed);
+    }
+}
+"""
+
+
+def test_a_chained_assignment_return_binds_every_target():
+    """``a = b = expr`` is one value for both, and the caller is not a gap.
+
+    Measured on the pinned Compound tree: the lens ``getCompSpeeds`` writes
+    ``compSupplySpeed = compBorrowSpeed = abi.decode(...)``. The statement walker
+    modelled the chain but the *return* reader read ``b = expr`` as the value of
+    ``a``, refused the whole return, and named its two callers unmodelled "not an
+    operation in the model alphabet" -- a reason that pointed at the alphabet
+    instead of at the statement. 492 -> 494 of 690 functions afterwards.
+    """
+    from blackheart.ingest.synthesize import _return_expressions
+
+    exprs, _why = _return_expressions(
+        "uint256 a = 0; uint256 b = 0; a = b = abi.decode(ret, (uint256)); "
+        "return (a, b);")
+    assert len(exprs) == 2, exprs
+    assert exprs[0] == exprs[1], "both targets carry the same value"
+
+
+def test_a_comparison_is_not_read_as_a_chained_assignment():
+    from blackheart.ingest.synthesize import _return_expressions
+
+    exprs, _why = _return_expressions("bool a = false; a = b == c; return (a);")
+    assert exprs and exprs[0][0] == "bin" and exprs[0][1] == "==", exprs
+
+
+def test_a_tuple_returning_helper_with_a_chained_assignment_models():
+    target, report = _synth(_CHAINED_ASSIGNMENT_LENS, "Lens")
+    models = {m.name: m for m in target.op_models()}
+    assert "metadata" in models, sorted(models)
+    assert not models["metadata"].unmodelled, models["metadata"].unmodelled
+    assert report.unmodelled_statements == (), report.unmodelled_statements

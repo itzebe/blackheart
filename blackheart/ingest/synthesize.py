@@ -6879,6 +6879,24 @@ def _return_expressions(
                         locals_[name] = ("num", 0)
                         continue
                 else:
+                    # ``a = b = expr`` binds every target to one value. The
+                    # statement walker models the chain, but the *return* reader
+                    # read ``b = expr`` as the value of ``a`` and refused the
+                    # whole return -- the Compound lens ``getCompSpeeds`` wrote
+                    # ``compSupplySpeed = compBorrowSpeed = abi.decode(...)`` and
+                    # its two callers were named unmodelled for that.
+                    chain = re.match(
+                        r"^((?:[A-Za-z_]\w*\s*=(?!=)\s*)+)(.+)$", stmt, re.S)
+                    if chain is not None:
+                        try:
+                            value = _substitute(
+                                parse_expression(chain.group(2)), locals_)
+                        except ValueError:
+                            return False
+                        for target in re.findall(
+                                r"([A-Za-z_]\w*)\s*=", chain.group(1)):
+                            locals_[target] = value
+                        continue
                     m = re.match(r"^([A-Za-z_]\w*)\s*=\s*(.+)$", stmt, re.S)
                     if not m:
                         continue
