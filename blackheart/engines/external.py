@@ -364,6 +364,13 @@ def _parse(fmt: str, stdout: str) -> tuple[list[dict], bool]:
     return [], True
 
 
+def _default_invoke(cmd, cwd, timeout):
+    """The one seam every external tool passes through: here, or on the machine."""
+    from ..cloud.remote import run_command
+
+    return run_command(cmd, cwd=cwd, timeout=timeout)
+
+
 def run_external(
     name: str,
     target: str,
@@ -411,8 +418,7 @@ def run_external(
         return ExternalOutcome(name, "BLOCKED",
                                "gate refused: " + "; ".join(decision.reasons))
     command = [paths.binary] + [part.replace("{target}", target) for part in spec.command]
-    invoke = runner or (lambda cmd, cwd, t: subprocess.run(
-        cmd, cwd=cwd, capture_output=True, text=True, timeout=t))
+    invoke = runner or _default_invoke
     try:
         proc = invoke(command, cwd, timeout)
     except (OSError, subprocess.TimeoutExpired) as exc:
