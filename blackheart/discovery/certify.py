@@ -646,7 +646,8 @@ def _directed_ops(target: SequenceTarget) -> list[Any]:
     return selected or ops
 
 
-def _directed_param_sets(op, contracts: tuple[str, ...]) -> list[dict[str, Any]]:
+def _directed_param_sets(op, contracts: tuple[str, ...], *,
+                         limit: int = 64) -> list[dict[str, Any]]:
     """A small, attack-shaped parameter set for one operation.
 
     The flat boundary product spends its first combinations on whichever
@@ -655,6 +656,12 @@ def _directed_param_sets(op, contracts: tuple[str, ...]) -> list[dict[str, Any]]
     and the maximum numeric value. These are the corners an unprivileged
     multi-call attack actually uses; the full boundary set remains available to
     the exhaustive certifier.
+
+    The result is capped at ``limit`` sets *as they are generated*. Building the
+    whole product and slicing it afterwards materialised millions of dicts on a
+    composed model -- the Cream case grew 800 MB every two seconds and the host
+    killed it before it reached any verdict -- and every set past the cap was
+    thrown away unused.
     """
     domain = getattr(op, "param_domain", {}) or {}
     if not domain:
@@ -681,34 +688,61 @@ def _directed_param_sets(op, contracts: tuple[str, ...]) -> list[dict[str, Any]]
             if value not in seen:
                 seen.append(value)
         lists.append(seen)
+
     out: list[dict[str, Any]] = []
-    _seen: set[tuple[Any, ...]] = set()
+    seen_sets: set[tuple[Any, ...]] = set()
 
-    def add(values: tuple[Any, ...]) -> None:
-        if values in _seen:
-            return
-        _seen.add(values)
+    def add(values: tuple[Any, ...]) -> bool:
+        """Record one set; False once the cap is reached."""
+        if len(out) >= limit:
+            return False
+        if values in seen_sets:
+            return True
+        seen_sets.add(values)
         out.append(dict(zip(keys, values)))
+        return True
 
-    # Every address value against the top numeric values. The target contract
-    # is often last in the declaration order, so a four-way product alone would
-    # never try it.
+    baseline = tuple(values[0] for values in lists)
+    add(baseline)
+    # Every value of every parameter against the baseline, first: this is what
+    # makes a contract declared last reachable at all, and it is bounded by the
+    # domains rather than by their product.
+    for index in range(len(keys)):
+        for value in lists[index]:
+            base = list(baseline)
+            base[index] = value
+            if not add(tuple(base)):
+                return out
+
+    # Every address value against the top numeric values, round-robin so each
+    # address parameter varies at once. A full product here is the blow-up;
+    # rotating the domains gives the same coverage over the address values in
+    # at most `max(domain)` sets.
     address_index = [i for i, key in enumerate(keys)
                      if not any(isinstance(v, int) and not isinstance(v, bool)
                                 for v in domain[key])]
-    for combo in itertools.product(*(
-            lists[i] if i in address_index else lists[i][:4]
-            for i in range(len(lists)))):
-        add(combo)
+    numeric_index = [i for i in range(len(keys)) if i not in address_index]
+    if address_index:
+        width = max(len(lists[i]) for i in address_index)
+        rows = [tuple(lists[i][row % len(lists[i])] for i in address_index)
+                for row in range(width)]
+        numeric_sets = [lists[i][:2] for i in numeric_index]
+        numbers_iter = (itertools.product(*numeric_sets) if numeric_sets
+                        else itertools.repeat(()))
+        for numbers in numbers_iter:
+            for row in rows:
+                combo = list(baseline)
+                for slot, value in zip(address_index, row):
+                    combo[slot] = value
+                for slot, value in zip(numeric_index, numbers):
+                    combo[slot] = value
+                if not add(tuple(combo)):
+                    return out
+    # Then the flat boundary product over the smallest values.
     for combo in itertools.product(*(values[:4] for values in lists)):
-        add(combo)
-    # Explicit actor/contract corners, even when a product drops one.
-    for index, key in enumerate(keys):
-        for value in lists[index]:
-            base = [values[0] for values in lists]
-            base[index] = value
-            add(tuple(base))
-    return out[:64]
+        if not add(combo):
+            return out
+    return out
 
 
 def _activity(value: Any) -> int:
@@ -766,7 +800,7 @@ def certify_directed(
     # once. Rebuilding them per (state, op) made a large model's fallback spend
     # its whole budget hashing parameter dictionaries instead of exploring.
     param_sets_by_op = {
-        id(op): _directed_param_sets(op, contracts)[:param_sets] for op in ops
+        id(op): _directed_param_sets(op, contracts, limit=param_sets) for op in ops
     }
 
     for depth in range(max_depth):

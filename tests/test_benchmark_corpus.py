@@ -425,3 +425,30 @@ def test_the_run_reports_every_case_even_when_one_is_killed(tmp_path):
 
     assert [r.case.id for r in scorecard.results] == ["good", "killed"]
     assert scorecard.hits == 2
+
+
+def test_a_case_that_declares_no_wall_clock_still_gets_one(monkeypatch, tmp_path):
+    """An unbounded case must not hold the whole scorecard hostage.
+
+    Measured on the execution machine (2027-01-01): `dvdf-unstoppable` declares a
+    3,000,000-sequence budget and no time budget, and ran 42 minutes with no
+    verdict. A case with no declared clock now gets the corpus default, and a
+    case that *does* declare one keeps it -- a default must never widen a bound
+    its author chose.
+    """
+    from blackheart.benchmark import run as bench
+    seen = []
+
+    def fake_pipeline(config):
+        seen.append(config.time_budget)
+        return _result("NO_VIOLATION")
+
+    monkeypatch.setattr(bench, "run_source_pipeline", fake_pipeline)
+    monkeypatch.setattr(bench, "fetch_case", lambda case, root: tmp_path)
+    monkeypatch.setattr(bench, "_missing_expected_function", lambda *a: "")
+
+    bench.run_case(_case(id="no-clock"), tmp_path)
+    bench.run_case(_case(id="own-clock", time_budget=120), tmp_path)
+
+    assert seen[0] == bench.DEFAULT_CASE_TIME_BUDGET
+    assert seen[1] == 120.0

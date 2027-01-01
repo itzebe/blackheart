@@ -556,9 +556,15 @@ def render_source_poc(
     round_trip = _ROUND_TRIP.match(invariant_id)
     if not (conservation or authorization or solvency or ether_solvency
             or bounded or round_trip):
+        structural = (
+            "a ledger inside a struct (a dotted conservation path) has no public "
+            "getter to assert on; "
+            if invariant_id.startswith("conservation:") and "." in invariant_id
+            else "")
         return PocCandidate(
             "UNSUPPORTED", invariant_id=invariant_id,
-            reason="renderable invariants are conservation:<mapping>-<total>, "
+            reason=structural +
+                   "renderable invariants are conservation:<mapping>-<total>, "
                    "authorization:<field>, solvency:<asset>-<liability>, "
                    "ether:solvency:<mapping>, bounded:<field>-<bound> and "
                    "round-trip:share-issuance",

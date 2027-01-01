@@ -582,6 +582,11 @@ class ProtocolTarget(Target, PureState):
                 out.append(InvariantSpec(
                     f"{contract}:{inv.inv_id}", f"{contract}: {inv.title}",
                     self._scoped(contract, inv), inv.severity_if_broken,
+                    # The claim's paths are the sub-target's, so they travel
+                    # with the scope. Dropping them made every composed claim
+                    # look satisfiable on any state, which is the vacuous clean
+                    # the requires tuple exists to prevent.
+                    requires=tuple(inv.requires),
                 ))
             if target.op_model("convertToShares") is not None:
                 out.append(InvariantSpec(

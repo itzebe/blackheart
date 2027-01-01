@@ -54,9 +54,8 @@
         "Euler"
       ],
       "setup": {
-        "eTokenLookup": {
-          "attacker": {
-            "underlying": "victim",
+        "EToken": {
+          "__ns_AssetStorage": {
             "users": {
               "attacker": {
                 "balance": 100
@@ -68,63 +67,26 @@
             "interestAccumulator": 1000000000000000000000000000,
             "lastInterestAccumulatorUpdate": 0,
             "interestRate": 0,
-            "underlyingDecimalsScaler": 1
+            "underlyingDecimals": 0
           },
-          "victim": {
-            "underlying": "victim",
-            "users": {
-              "attacker": {
-                "balance": 100
-              }
+          "accountLookup": {
+            "attacker": {
+              "lastAverageLiquidityUpdate": 0,
+              "averageLiquidity": 0,
+              "averageLiquidityDelegate": "0x0"
             },
-            "totalBalances": 100,
-            "reserveBalance": 0,
-            "totalBorrows": 0,
-            "interestAccumulator": 1000000000000000000000000000,
-            "lastInterestAccumulatorUpdate": 0,
-            "interestRate": 0,
-            "underlyingDecimalsScaler": 1
-          },
-          "admin": {
-            "underlying": "victim",
-            "users": {
-              "attacker": {
-                "balance": 100
-              }
-            },
-            "totalBalances": 100,
-            "reserveBalance": 0,
-            "totalBorrows": 0,
-            "interestAccumulator": 1000000000000000000000000000,
-            "lastInterestAccumulatorUpdate": 0,
-            "interestRate": 0,
-            "underlyingDecimalsScaler": 1
+            "victim": {
+              "lastAverageLiquidityUpdate": 0,
+              "averageLiquidity": 0,
+              "averageLiquidityDelegate": "0x0"
+            }
           }
-        },
-        "accountLookup": {
-          "attacker": {
-            "lastAverageLiquidityUpdate": 0,
-            "averageLiquidity": 0,
-            "averageLiquidityDelegate": "0x0"
-          },
-          "victim": {
-            "lastAverageLiquidityUpdate": 0,
-            "averageLiquidity": 0,
-            "averageLiquidityDelegate": "0x0"
-          },
-          "admin": {
-            "lastAverageLiquidityUpdate": 0,
-            "averageLiquidity": 0,
-            "averageLiquidityDelegate": "0x0"
-          }
-        },
-        "MAX_SANE_AMOUNT": 10000000000000000000000000000000000000000,
-        "MAX_SANE_SMALL_AMOUNT": 10000000000000000000000000000000000000000
+        }
       },
       "invariant": {
         "id": "euler-solvency",
-        "balances": "eTokenLookup.attacker.users",
-        "supply": "eTokenLookup.attacker.totalBalances"
+        "balances": "__ns_AssetStorage.users",
+        "supply": "__ns_AssetStorage.totalBalances"
       },
       "control_patch": [
         {
@@ -134,7 +96,7 @@
         }
       ],
       "impact": "self-liquidation after a donation extracts more than the position is worth",
-      "notes": "Reproduced on the EToken accounting desync that is the root cause: donateToReserves debits a user balance without debiting totalBalances, so the recorded total and the sum of user balances diverge. The full self-liquidation chain through RiskManager/Liquidation is not modelled. HONEST LIMIT (measured 2027-01-01): the `invariant` block below is written for a hand-built target (`eTokenLookup.attacker.users`); over the source model EToken's accounting lives in `assetStorage`, so the declared paths resolve only against the case's own seed and the claim can no longer be broken -- the run is a bounded negative at depth 2 over 24 modelled operations, not a clean result. The model gap is the `assetStorage` struct (237/433 functions modelled on this tree)."
+      "notes": "The deposit ledger lives in EToken's namespaced `AssetStorage`: `donateToReserves` debits `users[account].balance` and credits `reserveBalance` without debiting `totalBalances`, so the contract's own deposits stop covering the balances it still owes. The control patch adds the missing debit. Measured on the pinned source: the seed names the real storage, and the model derives `conservation:__ns_AssetStorage.users.balance-__ns_AssetStorage.totalBalances`, evaluable on the seeded state (both paths resolve and the predicate answers True before any step). The pinned search is still a bounded negative -- `NO_VIOLATION` at depth 2 over a 200000-sequence budget -- and the bound is the operation, not the claim: `donateToReserves` carries 31 declared opaque inputs (`_msgSender`, `initAssetCache`, the whole asset-cache read chain), so one application needs all 31 supplied at once and the covering alphabet crosses one dimension at a time. An operation whose opaque fan-out exceeds what the alphabet can cross is the next modelling step; until then this case is an honest bounded negative, never a clean target."
     },
     {
       "id": "cream-2021-reentrancy",
