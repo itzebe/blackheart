@@ -193,7 +193,19 @@ historical corpus, `repro/lang|cairo|move`, and the source pipeline, which
 installs what the *detected stack* needs before the run (`ensure_stack`, a
 `toolchain` stage) and names any tool it could not install in a clean verdict —
 with `--auto-install` / `--no-auto-install` on `pipeline` and `solve`, and
-`blackheart tools install [TOOL…]` for the registry. A recipe that pins a
+`blackheart tools install [TOOL…]` for the registry.
+**The stack-level preflight is one seam, and every work command reaches it**
+(`toolchain/preflight.py::prepare_source`). A toolchain is a property of the
+*tree*, not of the command that opened it, so `ensure_stack` was reachable only
+through `pipeline --source` and a tree could get its tools installed by one
+command and not by another: `hunt --source`, `bugfactory`, `formulate`,
+`relations`, `unnamed` and every gated work command now run the same preflight
+(the cloud gate calls it when it lets the work through, so work that must run on
+the machine is never provisioned here), the pipeline shares the same call, and a
+tree is planned **once per process** so three entry points cost one walk. A tool
+no recipe can provide is reported with its reason and the run's own verdict
+carries the gap; `BLACKHEART_AUTO_INSTALL=off` disables it and says so.
+Acceptance bar: `tests/test_toolchain_preflight.py`. A recipe that pins a
 release the host's toolchain cannot build is retried at the release **cargo's own
 message names** ("`cargo-audit 0.22.1` supports rustc 1.85"), keeping `--locked`
 so the older lockfile pins buildable dependencies; a failure that names no

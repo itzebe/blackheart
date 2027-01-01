@@ -105,6 +105,23 @@ def _isolated_durable_stores(tmp_path_factory):
 
 
 @pytest.fixture(autouse=True)
+def _fresh_toolchain_preflight():
+    """Forget the toolchain preflight's per-process memo between tests.
+
+    The preflight plans a tree once per process (a full tree walk otherwise), and
+    a test that changes what the plan would answer -- a tool made missing, an
+    installer stubbed -- must see its own change rather than the previous test's
+    cached report. This is the same reason an ``lru_cache`` is cleared in a
+    fixture: the cache is process-scoped state, not part of the behaviour.
+    """
+    from blackheart.toolchain.preflight import reset_prepared
+
+    reset_prepared()
+    yield
+    reset_prepared()
+
+
+@pytest.fixture(autouse=True)
 def _repository_self_test_authority():
     """Run the suite under the repository's own compatibility record.
 
