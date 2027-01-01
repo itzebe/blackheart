@@ -21,6 +21,15 @@ jobs:
           python-version: "3.12"
       - name: Install
         run: python -m pip install -e ".[dev]"
+      # e2e probe: a change that is green on the pull request and red on `main`,
+      # so the rescue has a real breakage to attribute and revert. This is the
+      # experiment, not the product: the commit that adds it is the commit the
+      # rescue reverts.
+      - name: e2e red-main probe (push only)
+        if: github.event_name == 'push'
+        run: |
+          echo "This step fails only on a push to main, never on a pull request."
+          exit 1
       - name: Lint (ruff)
         run: python -m ruff check blackheart
       - name: Type check (mypy)
