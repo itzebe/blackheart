@@ -172,7 +172,10 @@ _AUDIT_HEADING = re.compile(
     r"^\s*(?:\d{1,2}\s*[|.]?\s+|\d{1,2}\s*\|\s*)?"
     r"(?P<title>(?:(?:detailed|general|main|security|audit)\s+)?"
     r"(?:(?:findings|vulnerabilities)(?:\s+summary)?"
-    r"|issues\s+(?:discovered|found)))\s*$",
+    r"|issues\s+(?:discovered|found)))"
+    # An audit summary qualifies the heading ("Findings and their status"); the
+    # line still names a register and the qualification is not a rejection cue.
+    r"(?:\s+(?:and|&)\s+(?:their|its)\s+status)?\s*$",
     re.I,
 )
 #: A heading that names a taxonomy, an appendix or a process is not a list of
@@ -554,6 +557,95 @@ _VERDICT_RANK = {
 }
 
 
+#: A markdown table row. A GitBook audit summary publishes its register as a
+#: table (``| N9 | Purchased token … | Critical | Fixed |``) rather than as the
+#: prose or bullet register the splitter reads, so the whole register was
+#: invisible and the corpus reported zero issues for a page listing twenty-three.
+_TABLE_ROW = re.compile(r"^\|(?P<cells>.+)\|\s*$")
+#: A table's alignment row (``| --- | :--: |``): layout, not an entry.
+_TABLE_RULE = re.compile(r"^\|[\s:|-]+\|\s*$")
+#: A header cell that names the column carrying an entry's identity. Only a table
+#: that declares one is a register: without an id column the first cell is prose,
+#: and fencing that off as an identity excludes a candidate that merely shares
+#: its words -- the opposite failure, and the harder one to notice.
+_TABLE_ID_HEADERS = frozenset({
+    "no", "#", "id", "ref", "number", "finding id", "issue id", "finding no",
+    "issue no",
+})
+#: A header cell that describes an entry's state rather than its wording, so it
+#: is not the title column.
+_TABLE_METADATA_HEADERS = frozenset({
+    "severity", "status", "impact", "difficulty", "type", "cvss", "risk",
+    "category", "date", "likelihood", "fixed", "state",
+})
+#: A heading that is only a line of text ("Disclosure Process", "Eligibility").
+#: A section opened by such a line has no level, so a following plain heading was
+#: read as more content: Onyx's "Out of Scope" section swept in Disclosure
+#: Process, Eligibility and Rules of Engagement, and every following paragraph
+#: became a "known issue" -- an over-capture that suppresses real work.
+_PLAIN_HEADING = re.compile(
+    r"^(?:[A-Z][\w'’/()-]*)(?:\s+(?:[A-Z][\w'’/()-]*|of|and|the|for|to|in|on|or|"
+    r"a|an|&|with|without)){0,7}$"
+)
+
+
+def _is_plain_heading(line: str) -> bool:
+    """Whether an unmarked line looks like a heading rather than prose."""
+    line = line.rstrip(":").strip()
+    if line.endswith((".", ";", ",", "?", "!")):
+        return False
+    if " " not in line:
+        return line[:1].isupper() and line.isalpha()
+    return bool(_PLAIN_HEADING.match(line))
+
+
+def _table_cells(line: str) -> list[str] | None:
+    """The cells of a markdown table row, or ``None`` when the line is not one."""
+    match = _TABLE_ROW.match(line.strip())
+    if match is None:
+        return None
+    return [cell.strip() for cell in match.group("cells").split("|")]
+
+
+def _table_columns(cells: list[str]) -> tuple[int, int] | None:
+    """``(id_index, title_index)`` when this header row names an identity column.
+
+    ``None`` means the table is not a register: its first column is prose.
+    """
+    labels = [cell.lower().rstrip(".:").strip() for cell in cells]
+    id_index = next((i for i, label in enumerate(labels)
+                     if label in _TABLE_ID_HEADERS), None)
+    if id_index is None:
+        return None
+    title_index = next(
+        (i for i in range(id_index + 1, len(cells))
+         if labels[i] not in _TABLE_METADATA_HEADERS),
+        id_index + 1,
+    )
+    return id_index, title_index
+
+
+def _table_entry(cells: list[str], columns: tuple[int, int]) -> str:
+    """One register entry from a table row: ``<id>: <title>`` plus its other cells.
+
+    The cells after the title (severity, status) travel with the entry because
+    ``_status`` reads them, and ``_match_tokens`` drops them at the headline
+    separator so they never widen what a candidate is matched against.
+    """
+    id_index, title_index = columns
+    if id_index >= len(cells) or title_index >= len(cells):
+        return ""
+    ref, title = cells[id_index].strip(), cells[title_index].strip()
+    if not ref or not title or len(tokens(title)) < 2:
+        return ""
+    rest = [cell for i, cell in enumerate(cells)
+            if i not in (id_index, title_index) and cell]
+    text = f"{ref}: {title}"
+    if rest:
+        text += f"{_HEADLINE_SEP}{'; '.join(rest)}"
+    return text
+
+
 def extract_known_issues(
     text: str,
     *,
@@ -590,6 +682,10 @@ def extract_known_issues(
     entry_ref = ""
     entry_open = False
     entry_parts: list[str] = []
+    # The (id, title) columns of the markdown table open in this section, once a
+    # header row has named an identity column. Reset with the section, so a stale
+    # header never claims a later table's rows.
+    table_columns: tuple[int, int] | None = None
 
     def add(raw: str, section: str) -> None:
         line = " ".join(raw.split())
@@ -713,13 +809,19 @@ def extract_known_issues(
             level = len(heading.group(1))
             title = heading.group(2).strip().lower()
             flush_entry()
-            opening = _opens_known_section(title)
+            # An audit's register is also opened by a *markdown* heading
+            # ("## Findings and their status"); the plain-text check below never
+            # saw it, so a rendered audit opened no section at all.
+            opening = _opens_known_section(title) or (
+                kind == "audit" and _opens_audit_findings(title))
             if section_open and (level <= section_level or opening):
                 flush_section()
                 section_open = False
                 section_name = ""
+                table_columns = None
             if opening:
                 section_open = True
+                table_columns = None
                 section_name = "known" if kind == "policy" else kind
                 section_level = level
                 inline = re.sub(
@@ -744,26 +846,65 @@ def extract_known_issues(
             flush_entry()
             flush_section()
             section_open = True
+            table_columns = None
             section_name = "audit"
             # A plain line carries no level: any structured heading ends it.
             section_level = 6
             continue
         plain = stripped.rstrip(":").strip().lower()
-        if (not bullet_match and stripped.endswith(":")
-                and len(plain.split()) <= 6
-                and any(plain.startswith(cue) for cue in _KNOWN_CUES)):
+        # A heading can wrap across lines ("Out-of-scope" / "items include:").
+        # Without the lookahead the register never opened and its two real
+        # exclusions were lost with the heading.
+        wrapped = ""
+        if not stripped.endswith(":") and index + 1 < len(lines):
+            following = lines[index + 1].strip()
+            if following.endswith(":") and len(following.split()) <= 3:
+                wrapped = f"{stripped} {following}".rstrip(":").strip().lower()
+        heading_text = wrapped or plain
+        if (not bullet_match and (stripped.endswith(":") or wrapped)
+                and len(heading_text.split()) <= 6
+                and any(heading_text.startswith(cue) for cue in _KNOWN_CUES)):
             flush_entry()
             flush_section()
             section_open = True
+            table_columns = None
             section_name = "known" if kind == "policy" else kind
             # A plain line carries no level: any structured heading ends it.
             section_level = 6
+            continue
+
+        # A section opened by an unmarked heading has no level either, so a
+        # following unmarked heading starts a new section instead of being read
+        # as more of this one.
+        if (section_open and section_level == 6 and kind != "audit"
+                and not bullet_match and _is_plain_heading(stripped)):
+            flush_entry()
+            flush_section()
+            section_open = False
+            section_name = ""
+            table_columns = None
             continue
 
         if not section_open:
             continue
 
         if section_name == "audit":
+            cells = _table_cells(stripped)
+            if cells is not None:
+                # A markdown table is the register. The header row names the
+                # columns; the rule row is layout; every other row is an entry.
+                flush_entry()
+                if _TABLE_RULE.match(stripped):
+                    continue
+                header = _table_columns(cells)
+                if header is not None:
+                    table_columns = header
+                    continue
+                if table_columns is not None:
+                    row = _table_entry(cells, table_columns)
+                    if row:
+                        pending.append((row, "entry"))
+                    continue
             title = audit_entry_title(index)
             if title:
                 flush_entry()
