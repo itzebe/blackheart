@@ -9,6 +9,7 @@ a violation is not a pass.
 from __future__ import annotations
 
 import json
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -330,7 +331,7 @@ def test_a_narrowed_run_leaves_the_committed_evidence_alone(tmp_path, monkeypatc
     monkeypatch.setattr(benchmark, "load_manifest", lambda path: list(cases))
     monkeypatch.setattr(
         benchmark, "run_all",
-        lambda selected, root, progress=True: Scorecard(results=[
+        lambda selected, root, progress=True, **_kw: Scorecard(results=[
             CaseResult(case=c, outcome=(Outcome.HIT if not c.expect_safe
                                         else Outcome.CONTROL_CLEAN))
             for c in selected]))
@@ -343,3 +344,33 @@ def test_a_narrowed_run_leaves_the_committed_evidence_alone(tmp_path, monkeypatc
                      "--only", "a"]) == 0
     assert json.loads(evidence.read_text()) == sentinel
     assert (tmp_path / "scorecard.json").exists()
+
+
+def test_a_run_narrates_each_case_before_it_starts(tmp_path, capsys):
+    """A killed run must name the case it died on, and stdout must stay JSON.
+
+    The Compound case on a 7.9 GB machine was OOM-killed (exit 137) and the log
+    held only the fetch listing, because a case was reported only after it
+    finished. The start line is the evidence a kill leaves behind.
+    """
+    from blackheart.benchmark import run as bench_run
+
+    seen: list[str] = []
+
+    def fake_run_case(case, root, *, workdir=None):
+        seen.append(case.id)
+        raise KeyboardInterrupt("the host killed this case")
+
+    original = bench_run.run_case
+    bench_run.run_case = fake_run_case
+    try:
+        with pytest.raises(KeyboardInterrupt):
+            bench_run.run_all([_case(id="killed-case")], tmp_path, progress=True,
+                              stream=sys.stderr)
+    finally:
+        bench_run.run_case = original
+
+    assert seen == ["killed-case"]
+    captured = capsys.readouterr()
+    assert "killed-case" in captured.err and "running" in captured.err, captured.err
+    assert captured.out == "", "a machine-readable run keeps stdout pure"

@@ -13,6 +13,7 @@ import shutil
 import time
 from dataclasses import dataclass
 from datetime import date
+import sys
 from pathlib import Path
 from typing import Iterable, Optional
 
@@ -226,13 +227,27 @@ def _steps(result: object) -> int:
 
 
 def run_all(cases: Iterable[Case], root: str | Path,
-            workdir: Optional[Path] = None, *, progress: bool = False) -> Scorecard:
+            workdir: Optional[Path] = None, *, progress: bool = False,
+            stream: Optional[object] = None) -> Scorecard:
+    """Run every case, optionally narrating each one as it starts and ends.
+
+    The start line is load-bearing: a case is modelled and searched on real
+    third-party source and the process can be killed by the host (the Compound
+    case reached 7.8 GB of a 7.9 GB machine and was OOM-killed), and a run that
+    only reports a case *after* it finishes leaves a kill with no evidence of
+    what it was doing. ``stream`` lets a machine-readable run narrate itself on
+    stderr while stdout stays pure JSON.
+    """
+    out = stream if stream is not None else sys.stdout
     scorecard = Scorecard()
     for case in cases:
+        if progress:
+            print(f"{case.id:<28} running", file=out, flush=True)
         result = run_case(case, root, workdir=(workdir / case.id) if workdir else None)
         scorecard.results.append(result)
         if progress:
-            print(f"{case.id:<28} {result.outcome.value:<18} {result.reason[:70]}")
+            print(f"{case.id:<28} {result.outcome.value:<18} {result.reason[:70]}",
+                  file=out, flush=True)
     return scorecard
 
 

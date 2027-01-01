@@ -13014,7 +13014,10 @@ def cmd_benchmark(args: argparse.Namespace) -> int:
                 print(f"{case.id:<28} FAILED {type(exc).__name__}: {exc}", file=sys.stderr)
         return 1 if failures else 0
 
-    scorecard = run_all(cases, root, progress=not args.json)
+    # A long case can be killed by the host, so the run narrates itself even
+    # when its result is machine-readable: stdout stays pure JSON.
+    scorecard = run_all(cases, root, progress=True,
+                        stream=sys.stderr if args.json else None)
     regressions = []
     if getattr(args, "baseline", ""):
         try:
