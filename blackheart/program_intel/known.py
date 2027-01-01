@@ -875,9 +875,12 @@ def extract_known_issues(
 
         # A section opened by an unmarked heading has no level either, so a
         # following unmarked heading starts a new section instead of being read
-        # as more of this one.
+        # as more of this one. A register that is a bare list of short titles has
+        # no prose to bound it, so it stays open -- closing on its own entries
+        # would lose the whole list.
         if (section_open and section_level == 6 and kind != "audit"
-                and not bullet_match and _is_plain_heading(stripped)):
+                and not bullet_match and _is_plain_heading(stripped)
+                and any(not _is_plain_heading(line) for line, _ in pending)):
             flush_entry()
             flush_section()
             section_open = False

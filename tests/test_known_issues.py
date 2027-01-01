@@ -883,3 +883,25 @@ def test_a_heading_wrapped_across_two_lines_still_opens_the_register():
     assert len(texts) == 2, texts
     assert any("third-party contracts" in t for t in texts)
     assert any("admin key ownership" in t for t in texts)
+
+
+def test_a_bulletless_register_of_short_titles_keeps_every_entry():
+    """A register with no prose to bound it must not close on its own entries.
+
+    Bounding a section at the next unmarked heading is what stops a policy page's
+    prose being read as exclusions, but a list of short titles looks exactly like
+    a run of headings. Without this the whole list was dropped, and a documented
+    exclusion then screened as novel.
+    """
+    text = (
+        "Known issues:\n"
+        "Reentrancy In Withdraw\n"
+        "Unbounded Fee Setter\n"
+        "Missing Access Control\n"
+    )
+    issues = extract_known_issues(text, kind="policy")
+    assert [issue.text for issue in issues] == [
+        "Reentrancy In Withdraw",
+        "Unbounded Fee Setter",
+        "Missing Access Control",
+    ]
