@@ -107,6 +107,17 @@ the rescue re-runs only when `attempt` is 1, so a re-run that fails again is the
 verdict and goes straight to attribution. Without that rule the machine spends
 its day re-running its own re-runs.
 
+**A dropped event is not a stop.** GitHub drops `workflow_run` events under load,
+and a pull request whose completion was dropped waits forever -- measured on this
+repository: a green pull request sat unmerged for over an hour because the only
+gate run for its completion answered *"ci on this head is in progress"* and no
+second event ever arrived. `auto-merge` also runs on a ten-minute schedule, and
+`mergegate sweep` re-asks every open pull request created in the last six hours
+(merging at most five per run), so the chain does not depend on every event
+arriving. Older pull requests are reported and left alone: a dropped event is a
+problem of the last few hours, and re-asking a month-old green pull request would
+merge a dependency bump nobody is watching.
+
 The workflow filters on the conclusion only, and the gate decides the rest.
 Measured: `rescue-main`'s branch filter (`workflow_run.head_branch == 'main'`)
 skipped **every** failure it existed for, because a dispatched `ci` run carries

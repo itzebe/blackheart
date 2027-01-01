@@ -5866,7 +5866,7 @@ def cmd_mergegate(args: argparse.Namespace) -> int:
 
     argv = list(getattr(args, "mergegate_args", []) or [])
     if not argv:
-        print("usage: blackheart mergegate {decide,open-pr,rescue,status} --repo OWNER/NAME")
+        print("usage: blackheart mergegate {decide,open-pr,rescue,sweep,status} --repo OWNER/NAME")
         return 2
     action, rest = argv[0], argv[1:]
     parser = argparse.ArgumentParser(prog=f"blackheart mergegate {action}")
@@ -5891,6 +5891,11 @@ def cmd_mergegate(args: argparse.Namespace) -> int:
                             help="revert without re-running the failed jobs first")
         parser.add_argument("--wait-minutes", type=int, default=90)
         parser.add_argument("--root", default=".", help="the checkout the revert runs in")
+    elif action == "sweep":
+        parser.add_argument("--limit", type=int, default=30,
+                            help="how many open pull requests to ask")
+        parser.add_argument("--max-merges", type=int, default=5,
+                            help="how many of them to merge in one run")
     elif action != "status":
         print(f"unknown mergegate action {action!r}")
         return 2
@@ -5913,6 +5918,17 @@ def cmd_mergegate(args: argparse.Namespace) -> int:
             rerun_allowed=not opts.no_rerun, wait_minutes=opts.wait_minutes,
             apply=opts.apply,
         )
+    elif action == "sweep":
+        decisions = mergegate.sweep(
+            gh, limit=opts.limit, max_merges=opts.max_merges, apply=opts.apply,
+        )
+        merged = 0
+        for number, decision in decisions:
+            if decision.merged_here:
+                merged += 1
+            print(f"#{number} {decision.action}: {decision.reason}")
+        print(f"swept {len(decisions)} pull request(s), merged {merged}")
+        return 0
     else:
         snapshot = mergegate.status(gh)
         print(json.dumps(snapshot, indent=2))

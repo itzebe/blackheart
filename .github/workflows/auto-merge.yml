@@ -22,6 +22,12 @@ name: auto-merge
 #                 merge: GitHub does not raise `pull_request` events for work its
 #                 own token did, so the run is started by name (`auto-pr`,
 #                 `mergegate rescue`) and the gate learns about it here.
+#   schedule      every ten minutes, the gate re-asks every recent open pull
+#                 request. GitHub drops `workflow_run` events under load, and a
+#                 pull request whose completion was dropped would otherwise wait
+#                 forever -- measured: a green pull request sat unmerged for over
+#                 an hour because the only gate run for its completion answered
+#                 "ci is in progress" and no second event ever arrived.
 #
 # The checkout is always the default branch, never the pull request head: the
 # gate must not execute the code it is deciding about.
@@ -32,9 +38,12 @@ on:
   workflow_run:
     workflows: [ci]
     types: [completed]
+  schedule:
+    - cron: "*/10 * * * *"
+  workflow_dispatch:
 
 concurrency:
-  group: auto-merge-${{ github.event.pull_request.number || github.event.workflow_run.head_sha }}
+  group: auto-merge-${{ github.event.pull_request.number || github.event.workflow_run.head_sha || github.event_name }}
   cancel-in-progress: false
 
 permissions:
@@ -62,6 +71,7 @@ jobs:
       - name: Install
         run: python -m pip install -e .
       - name: Decide, and merge only a green head
+        if: github.event_name == 'pull_request' || github.event_name == 'workflow_run'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -105,3 +115,10 @@ jobs:
               echo "::warning::the merge succeeded but the post-merge ci could not be started"
           fi
           exit 0
+
+      - name: Sweep the open pull requests (a dropped event is not a stop)
+        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          python -m blackheart mergegate sweep --repo "$GITHUB_REPOSITORY" --apply
