@@ -327,6 +327,21 @@ def test_an_existing_pull_request_is_not_opened_twice():
     assert not transcript.called("pr create")
 
 
+def _rerun_views(conclusion: str):
+    """`gh run view` after a rerun: still running, then the new conclusion."""
+    script = [
+        json.dumps({"databaseId": 9, "event": "push", "status": "in_progress",
+                    "conclusion": "", "headSha": "c" * 40}),
+        json.dumps({"databaseId": 9, "event": "push", "status": "completed",
+                    "conclusion": conclusion, "headSha": "c" * 40}),
+    ]
+
+    def answer():
+        return Completed(0, script.pop(0) if len(script) > 1 else script[0])
+
+    return answer
+
+
 def _rescue_ref():
     """The rescue branch does not exist when the gate looks, and does after the push."""
     calls = {"n": 0}
@@ -347,9 +362,6 @@ def test_the_rescue_reruns_then_reverts_and_opens_its_own_pull_request():
     transcript = Transcript([
         ("repo view", Completed(0, json.dumps({"defaultBranchRef": {"name": "main"}}))),
         ("git/ref/heads/main", Completed(0, json.dumps({"object": {"sha": sha}}))),
-        ("run view", Completed(0, json.dumps({
-            "databaseId": 9, "event": "push", "status": "completed",
-            "conclusion": "failure", "headSha": sha, "headBranch": "main"}))),
         ("commits/" + sha, Completed(0, json.dumps({"parents": [{"sha": parent}],
                                                     "commit": {"message": "broke lint"}}))),
         ("run list --repo o/r --workflow ci --commit " + parent,
@@ -359,11 +371,13 @@ def test_the_rescue_reruns_then_reverts_and_opens_its_own_pull_request():
          Completed(0, json.dumps([{"databaseId": 9, "event": "push", "status": "completed",
                                    "conclusion": "failure", "headSha": sha}]))),
         ("git/ref/heads/rescue/", _rescue_ref()),
+        ("run view", _rerun_views("failure")),
         ("run rerun 9", Completed(0, "rerun")),
         ("pr create", Completed(0, "https://github.com/o/r/pull/44")),
     ])
     git = Transcript()
-    decision = mergegate.rescue_main(Gh("o/r", transcript), git=Git(".", git), wait_minutes=1)
+    decision = mergegate.rescue_main(
+        Gh("o/r", transcript, sleep=lambda _s: None), git=Git(".", git), wait_minutes=1)
     assert decision.action == REVERT
     assert transcript.called("run rerun 9")
     assert git.called("checkout -B rescue/revert-")
@@ -373,15 +387,30 @@ def test_the_rescue_reruns_then_reverts_and_opens_its_own_pull_request():
     assert transcript.called("workflow run ci")
 
 
+def test_the_rerun_wait_does_not_read_the_conclusion_it_replaced():
+    """`gh run rerun` reports the old conclusion for a while; that is not the answer."""
+    script = [
+        Completed(0, json.dumps({"databaseId": 9, "event": "push", "status": "completed",
+                                 "conclusion": "failure", "headSha": "c" * 40})),
+        Completed(0, json.dumps({"databaseId": 9, "event": "push", "status": "in_progress",
+                                 "conclusion": "", "headSha": "c" * 40})),
+        Completed(0, json.dumps({"databaseId": 9, "event": "push", "status": "completed",
+                                 "conclusion": "success", "headSha": "c" * 40})),
+    ]
+    transcript = Transcript([("run view", lambda: script.pop(0) if script else script[-1])])
+    gh = Gh("o/r", transcript, sleep=lambda _s: None)
+    result = gh.wait_for_rerun(9, minutes=1, poll_seconds=0, grace_seconds=2)
+    assert result is not None
+    assert result.conclusion == "success"
+    assert len([c for c in transcript.calls if "run view" in " ".join(c)]) == 3
+
+
 def test_a_rescue_that_cannot_attribute_the_breakage_does_not_revert():
     sha = "c" * 40
     parent = "d" * 40
     transcript = Transcript([
         ("repo view", Completed(0, json.dumps({"defaultBranchRef": {"name": "main"}}))),
         ("git/ref/heads/main", Completed(0, json.dumps({"object": {"sha": sha}}))),
-        ("run view", Completed(0, json.dumps({
-            "databaseId": 9, "event": "push", "status": "completed",
-            "conclusion": "failure", "headSha": sha, "headBranch": "main"}))),
         ("commits/" + sha, Completed(0, json.dumps({"parents": [{"sha": parent}],
                                                     "commit": {"message": "broke lint"}}))),
         ("run list --repo o/r --workflow ci --commit " + parent,
@@ -391,10 +420,12 @@ def test_a_rescue_that_cannot_attribute_the_breakage_does_not_revert():
          Completed(0, json.dumps([{"databaseId": 9, "event": "push", "status": "completed",
                                    "conclusion": "failure", "headSha": sha}]))),
         ("git/ref/heads/rescue/", Completed(1, "", "not found")),
+        ("run view", _rerun_views("failure")),
         ("run rerun 9", Completed(0, "rerun")),
     ])
     git = Transcript()
-    decision = mergegate.rescue_main(Gh("o/r", transcript), git=Git(".", git), wait_minutes=1)
+    decision = mergegate.rescue_main(
+        Gh("o/r", transcript, sleep=lambda _s: None), git=Git(".", git), wait_minutes=1)
     assert decision.action == ESCALATE
     assert not git.called("revert")
 

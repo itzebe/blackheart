@@ -459,6 +459,29 @@ class Gh:
         )
         return Run.from_gh(payload) if payload else None
 
+    def wait_for_rerun(
+        self, run_id: int, *, minutes: int, poll_seconds: int = 30, grace_seconds: int = 180
+    ) -> Optional[Run]:
+        """Wait for a *re-run* to finish without reading the run it replaced.
+
+        Right after ``gh run rerun`` the API still reports the old conclusion for
+        a while, so a naive wait returns immediately with the failure that
+        triggered the rescue -- and the flake check never happens. A completion
+        is only believed once the run has been seen running again, or after the
+        grace period, whichever comes first.
+        """
+        start = time.monotonic()
+        seen_running = False
+        while time.monotonic() - start < minutes * 60:
+            run = self.run_state(run_id)
+            if run is not None:
+                if run.status != "completed":
+                    seen_running = True
+                elif seen_running or time.monotonic() - start > grace_seconds:
+                    return run
+            self._sleep(poll_seconds)
+        return None
+
     def wait_for_run(self, run_id: int, *, minutes: int, poll_seconds: int = 60) -> Optional[Run]:
         deadline = time.monotonic() + minutes * 60
         while time.monotonic() < deadline:
@@ -626,7 +649,7 @@ def rescue_main(
     rerun = gh.rerun_failed(run.database_id)
     if not rerun.ok:
         return Decision(ESCALATE, "the failed jobs could not be re-run: " + rerun.stderr.strip())
-    again = gh.wait_for_run(run.database_id, minutes=wait_minutes)
+    again = gh.wait_for_rerun(run.database_id, minutes=wait_minutes)
     if again is None:
         return Decision(WAIT, f"the re-run did not finish within {wait_minutes} minutes")
 
