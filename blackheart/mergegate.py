@@ -139,6 +139,10 @@ class Run:
     conclusion: Optional[str]
     head_sha: str
     head_branch: str = ""
+    # 1 for the original run, 2 after one re-run. The rescue re-runs a failure
+    # once, and that re-run's completion fires the rescue again -- so the
+    # attempt is what stops it re-running its own re-run in a loop.
+    attempt: int = 1
 
     @classmethod
     def from_gh(cls, payload: dict) -> "Run":
@@ -149,6 +153,7 @@ class Run:
             conclusion=payload.get("conclusion"),
             head_sha=str(payload.get("headSha") or payload.get("head_sha") or ""),
             head_branch=str(payload.get("headBranch") or payload.get("head_branch") or ""),
+            attempt=int(payload.get("attempt") or 1),
         )
 
 
@@ -451,7 +456,7 @@ class Gh:
         payload = self.json_list(
             "run", "list", "--repo", self.repo, "--workflow", CI_WORKFLOW,
             "--commit", sha, "--limit", "20",
-            "--json", "databaseId,event,status,conclusion,headSha",
+            "--json", "databaseId,event,status,conclusion,headSha,attempt",
         )
         return [Run.from_gh(entry) for entry in payload]
 
@@ -513,7 +518,7 @@ class Gh:
     def run_state(self, run_id: int) -> Optional[Run]:
         payload = self.json(
             "run", "view", str(run_id), "--repo", self.repo,
-            "--json", "databaseId,event,status,conclusion,headSha,headBranch",
+            "--json", "databaseId,event,status,conclusion,headSha,headBranch,attempt",
         )
         return Run.from_gh(payload) if payload else None
 
@@ -692,19 +697,28 @@ def rescue_main(
         return Decision(
             NOOP, f"the failing run {failing_sha[:8]} is not on the history of {base}"
         )
-    if not rerun_allowed:
-        return Decision(RERUN, "re-running the failed jobs once before blaming the commit")
-    if not apply:
-        return Decision(RERUN, "re-running the failed jobs once before blaming the commit")
-
-    rerun = gh.rerun_failed(run.database_id)
-    if not rerun.ok:
-        return Decision(ESCALATE, "the failed jobs could not be re-run: " + rerun.stderr.strip())
-    again = gh.wait_for_rerun(run.database_id, minutes=wait_minutes)
-    if again is None:
-        return Decision(WAIT, f"the re-run did not finish within {wait_minutes} minutes")
-    if again.conclusion == "success":
-        return Decision(NOOP, "the re-run passed: the failure was a flake, main is green")
+    # One re-run per failure, and never a re-run of a re-run: a re-run's
+    # completion is itself a `workflow_run`, so re-running from there makes the
+    # rescue retrigger itself -- measured, six rescues in six minutes.
+    verdict = run
+    if rerun_allowed and run.attempt <= 1:
+        if not apply:
+            return Decision(RERUN, "re-running the failed jobs once before blaming the commit")
+        rerun = gh.rerun_failed(run.database_id)
+        if not rerun.ok:
+            return Decision(ESCALATE, "the failed jobs could not be re-run: " + rerun.stderr.strip())
+        again = gh.wait_for_rerun(run.database_id, minutes=wait_minutes)
+        if again is None:
+            return Decision(WAIT, f"the re-run did not finish within {wait_minutes} minutes")
+        if again.conclusion == "success":
+            return Decision(NOOP, "the re-run passed: the failure was a flake, main is green")
+        if again.conclusion != "failure":
+            return Decision(
+                WAIT,
+                f"a re-run of the failing jobs concluded {again.conclusion or 'unknown'}; "
+                "waiting for a verdict",
+            )
+        verdict = again
 
     culprit, culprit_run, parent_conclusion = attribute_failure(
         gh, gh.head_sha(base) or main_sha
@@ -721,7 +735,7 @@ def rescue_main(
         main_sha=gh.head_sha(base) or main_sha,
         head_conclusion=culprit_run.conclusion,
         parent_conclusion=parent_conclusion,
-        rerun_conclusion=again.conclusion,
+        rerun_conclusion=verdict.conclusion,
         rescue_exists=gh.branch_exists(branch),
         culprit_is_ancestor=culprit != (gh.head_sha(base) or main_sha),
     )

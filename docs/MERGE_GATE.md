@@ -99,6 +99,14 @@ failure. `on_history` checks the failing run against the default branch's own
 history; a red *pull request* runs the rescue too, and the gate answers `NOOP`
 because that run is not on `main`.
 
+**A re-run is a completion too.** The rescue re-runs the failed jobs once, and
+that re-run's own completion is a `workflow_run` that fires the rescue again --
+measured on this repository: a red `main` produced six rescue runs in six
+minutes, each re-running the failed run. The run's `attempt` is what stops it:
+the rescue re-runs only when `attempt` is 1, so a re-run that fails again is the
+verdict and goes straight to attribution. Without that rule the machine spends
+its day re-running its own re-runs.
+
 The workflow filters on the conclusion only, and the gate decides the rest.
 Measured: `rescue-main`'s branch filter (`workflow_run.head_branch == 'main'`)
 skipped **every** failure it existed for, because a dispatched `ci` run carries
