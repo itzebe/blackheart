@@ -53,6 +53,7 @@ import re
 import subprocess
 import time
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from typing import Callable, Optional, Sequence
 
 # The one veto an operator keeps. A label that *grants* merging was removed
@@ -114,6 +115,7 @@ class PullRequest:
     labels: tuple[str, ...] = ()
     base_ref: str = DEFAULT_BRANCH
     title: str = ""
+    created_at: str = ""
 
     @classmethod
     def from_gh(cls, payload: dict) -> "PullRequest":
@@ -128,6 +130,7 @@ class PullRequest:
             labels=tuple(sorted(str(label["name"]) for label in payload.get("labels") or [])),
             base_ref=str(payload.get("baseRefName", DEFAULT_BRANCH)),
             title=str(payload.get("title", "")),
+            created_at=str(payload.get("createdAt", "")),
         )
 
 
@@ -401,9 +404,19 @@ class Gh:
 
     # -- reads --------------------------------------------------------------
     def pull_request(self, number: int) -> Optional[PullRequest]:
-        fields = "number,url,state,isDraft,headRefOid,headRefName,isCrossRepository,labels,baseRefName,title"
+        fields = ("number,url,state,isDraft,headRefOid,headRefName,isCrossRepository,labels,"
+                  "baseRefName,title,createdAt")
         payload = self.json("pr", "view", str(number), "--repo", self.repo, "--json", fields)
         return PullRequest.from_gh(payload) if payload else None
+
+    def open_pull_request_numbers(self, limit: int = 50) -> list[int]:
+        return [
+            int(row["number"])
+            for row in self.json_list(
+                "pr", "list", "--repo", self.repo, "--state", "open",
+                "--limit", str(limit), "--json", "number",
+            )
+        ]
 
     def pull_request_by_branch(self, branch: str) -> Optional[PullRequest]:
         """The open pull request whose head is ``branch``, if there is one."""
@@ -630,6 +643,53 @@ def decide_and_merge(
             "the new head runs its own ci and its own merge",
         )
     return Decision(REFUSE, "the merge command failed: " + (merged.stderr.strip() or "no output"))
+
+
+def _older_than(pr: PullRequest, hours: float) -> bool:
+    """Whether the pull request was created longer ago than ``hours``."""
+    if not pr.created_at:
+        return True  # an unknown age is not "recent"
+    try:
+        created = datetime.fromisoformat(pr.created_at.replace("Z", "+00:00"))
+    except ValueError:
+        return True
+    return (datetime.now(timezone.utc) - created).total_seconds() > hours * 3600
+
+
+def sweep(
+    gh: Gh, *, limit: int = 30, max_merges: int = 5, dispatch_ci: bool = True,
+    max_age_hours: Optional[float] = 6.0, apply: bool = True,
+) -> list[tuple[int, Decision]]:
+    """Ask every open pull request the gate's question, and merge the green ones.
+
+    A `workflow_run` event can be dropped (GitHub does that under load), and a
+    pull request whose completion was dropped waits forever -- measured on this
+    repository: a green pull request sat unmerged for over an hour because the
+    gate's run for its completion answered "ci is in progress" and no second
+    event ever arrived. The sweep is the recovery: it re-asks every open pull
+    request, so the chain does not depend on every event arriving.
+
+    Only recent pull requests are swept: a dropped event is a problem of the last
+    few hours, and re-asking a month-old green pull request would merge a
+    dependency bump nobody is watching. An older one is reported, never merged.
+    """
+    out: list[tuple[int, Decision]] = []
+    merges = 0
+    for number in gh.open_pull_request_numbers(limit=limit):
+        pr = gh.pull_request(number)
+        if pr is None:
+            continue
+        if max_age_hours is not None and _older_than(pr, max_age_hours):
+            out.append((number, Decision(
+                NOOP, f"older than {max_age_hours}h; the sweep only recovers recent events")))
+            continue
+        decision = decide_and_merge(gh, number=number, apply=apply and merges < max_merges)
+        if decision.merged_here:
+            merges += 1
+            if dispatch_ci:
+                gh.dispatch_ci(gh.default_branch())
+        out.append((number, decision))
+    return out
 
 
 def open_pull_request_for(

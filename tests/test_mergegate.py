@@ -9,6 +9,7 @@ repository.
 from __future__ import annotations
 
 import json
+from datetime import datetime, timezone
 
 import pytest
 
@@ -680,3 +681,49 @@ def test_status_is_read_only():
     assert snapshot["main_sha"] == "e" * 40
     assert snapshot["veto_label"] == "no-automerge"
     assert not any("pr merge" in " ".join(c) for c in transcript.calls)
+
+
+def test_the_sweep_recovers_a_recent_green_pull_request_and_skips_an_old_one():
+    """A dropped `workflow_run` event must not strand a green pull request.
+
+    Measured on this repository: a green pull request sat unmerged for over an
+    hour because the only gate run for its completion answered "ci is in
+    progress" and no second event ever arrived. The sweep re-asks every recent
+    pull request, and deliberately leaves an old one alone: re-asking a
+    month-old green pull request would merge a dependency bump nobody watched.
+    """
+    recent = dict(_gh_payload(), createdAt=datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"))
+    old = dict(_gh_payload(), number=41, createdAt="2026-01-01T00:00:00Z")
+    runs = json.dumps([{"databaseId": 7, "event": "pull_request", "status": "completed",
+                        "conclusion": "success", "headSha": "a" * 40}])
+    transcript = Transcript([
+        ("pr list", Completed(0, json.dumps([{"number": 42}, {"number": 41}]))),
+        ("pr view 42", Completed(0, json.dumps(recent))),
+        ("pr view 41", Completed(0, json.dumps(old))),
+        ("run list", Completed(0, runs)),
+        ("pr diff 42", Completed(0, "blackheart/x.py\n")),
+        ("pr merge 42", Completed(0, "merged")),
+    ])
+    decisions = dict(mergegate.sweep(Gh("o/r", transcript), dispatch_ci=False))
+    assert decisions[42].merged_here
+    assert decisions[41].action == NOOP
+    assert "older than" in decisions[41].reason
+    assert not [c for c in transcript.calls if "pr merge 41" in " ".join(c)]
+
+
+def test_the_sweep_merges_no_more_than_its_cap_in_one_run():
+    recent = dict(_gh_payload(), createdAt=datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"))
+    runs = json.dumps([{"databaseId": 7, "event": "pull_request", "status": "completed",
+                        "conclusion": "success", "headSha": "a" * 40}])
+    transcript = Transcript([
+        ("pr list", Completed(0, json.dumps([{"number": 42}, {"number": 43}]))),
+        ("pr view 42", Completed(0, json.dumps(recent))),
+        ("pr view 43", Completed(0, json.dumps(dict(recent, number=43)))),
+        ("run list", Completed(0, runs)),
+        ("pr diff", Completed(0, "blackheart/x.py\n")),
+        ("pr merge 42", Completed(0, "merged")),
+    ])
+    decisions = dict(mergegate.sweep(Gh("o/r", transcript), max_merges=1, dispatch_ci=False))
+    assert decisions[42].merged_here
+    assert not decisions[43].merged_here
+    assert not [c for c in transcript.calls if "pr merge 43" in " ".join(c)]
