@@ -15,6 +15,13 @@ jobs:
   test:
     runs-on: ubuntu-latest
     steps:
+      # e2e probe: green on the pull request, red on the default branch. The
+      # commit that adds it is the commit the rescue has to find and revert.
+      - name: e2e red-main probe (default branch only)
+        if: github.ref == 'refs/heads/main'
+        run: |
+          echo "This step fails on the default branch and nowhere else."
+          exit 1
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
         with:
