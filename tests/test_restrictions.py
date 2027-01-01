@@ -69,25 +69,58 @@ def test_the_restrictions_cover_the_named_safety_floor() -> None:
         assert r.may_not and r.why and r.if_broken and r.rule
 
 
-def test_the_merge_restriction_is_bound_to_the_workflow() -> None:
-    """The claim 'main only takes verified changes' is checked against the YAML."""
-    workflow = (ROOT / ".github/workflows/auto-merge.yml").read_text(encoding="utf-8")
-    # The gate is mechanical: a same-repository head (never a fork), not a draft,
-    # no no-automerge veto, merged with the head ci verified. No label is needed.
-    assert "head.repo.full_name == github.repository" in workflow
-    assert "draft == false" in workflow
-    assert "no-automerge" in workflow
-    assert "--match-head-commit" in workflow
-    assert "gh pr merge --squash" in workflow
+def test_the_merge_restriction_is_bound_to_the_gate_and_the_workflows() -> None:
+    """The claim 'main only takes verified changes' is checked against the code."""
+    # The conditions live in the tested module, and the workflows delegate to it:
+    # a workflow that stops calling the gate is broken even when the gate is
+    # intact, and the reverse is true as well.
+    gate = (ROOT / "blackheart/mergegate.py").read_text(encoding="utf-8")
+    assert "cross_repository" in gate          # a fork is refused
+    assert "pr.draft" in gate                  # a draft waits
+    assert "no-automerge" in gate              # the operator's veto
+    assert "--match-head-commit" in gate       # the head it verified is the head it merges
+    assert 'parent_conclusion != "success"' in gate  # no revert without attribution
+    for name, call in (
+        ("auto-merge.yml", "mergegate decide"),
+        ("auto-pr.yml", "mergegate open-pr"),
+        ("rescue-main.yml", "mergegate rescue"),
+    ):
+        workflow = (ROOT / f".github/workflows/{name}").read_text(encoding="utf-8")
+        assert call in workflow, name
     merge = mandate.restriction_for("auto-merge-only-a-verified-change")
     assert merge is not None
+    assert "blackheart/mergegate.py" in merge.enforced_by
     assert ".github/workflows/auto-merge.yml" in merge.enforced_by
 
 
-def test_the_workflow_refuses_a_change_that_carries_a_finding() -> None:
-    workflow = (ROOT / ".github/workflows/auto-merge.yml").read_text(encoding="utf-8")
-    assert "refuse-finding-artifacts" in workflow
-    assert "research/private/" in workflow
+def test_the_gate_refuses_a_change_that_carries_a_finding() -> None:
+    from blackheart import mergegate
+
+    for path in (
+        "research/private/x/FINDING.md",
+        "findings/abc.json",
+        "evidence/e1.txt",
+        "reports/r.md",
+        "candidate.submission.json",
+        "x.finding.json",
+        "MISSION.md",
+    ):
+        assert mergegate.artifacts_in([path]) == (path,), path
+    assert mergegate.artifacts_in(["blackheart/mergegate.py"]) == ()
+
+
+def test_the_check_reads_the_gate_rather_than_the_yaml(tmp_path) -> None:
+    """A gate that loses a condition must fail the check even if the YAML is fine."""
+    assert mandate.check() == []
+    original = (ROOT / "blackheart/mergegate.py").read_text(encoding="utf-8")
+    try:
+        (ROOT / "blackheart/mergegate.py").write_text(
+            original.replace("--match-head-commit", "--match-head"), encoding="utf-8"
+        )
+        problems = mandate.check()
+        assert any("name the head it verified" in p for p in problems)
+    finally:
+        (ROOT / "blackheart/mergegate.py").write_text(original, encoding="utf-8")
 
 
 def test_the_command_renders_and_checks() -> None:

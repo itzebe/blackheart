@@ -1,0 +1,92 @@
+name: rescue-main
+
+# The unattended chain, half two: a red `main` repairs itself.
+#
+# The workflow that merged the change is the one that has to answer for it. When
+# `ci` fails on `main`:
+#
+#   1. the failing head is re-run once -- a flake is not a breakage, and
+#      reverting a good commit over a flake is a worse outcome than waiting;
+#   2. if it fails again and the parent commit's `ci` was green, the commit is
+#      *reverted*, not patched. A machine may restore the last known-good state;
+#      it may not invent a fix to a defect it does not understand;
+#   3. anything else -- a parent that was already red, a rescue that already
+#      exists for this head, a re-run that cannot be started -- escalates to a
+#      person with the reason, because a machine that keeps reverting can walk
+#      main back through a week of work.
+#
+# The revert travels as its own pull request (`rescue/revert-<sha>`), so it
+# passes the same gate as any other change: it merges itself when `ci` on its own
+# head is green. Re-land the original change with the failure fixed.
+#
+# The decision logic lives in `blackheart/mergegate.py`; this file only supplies
+# the event and a checkout with history and a push credential.
+
+on:
+  workflow_run:
+    workflows: [ci]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: "ci run id to rescue (default: the newest run on main)"
+        required: false
+
+permissions:
+  contents: write
+  pull-requests: write
+  actions: write
+
+concurrency:
+  group: rescue-main
+  cancel-in-progress: false
+
+jobs:
+  rescue:
+    if: >-
+      (github.event_name == 'workflow_run' &&
+       github.event.workflow_run.conclusion == 'failure' &&
+       github.event.workflow_run.head_branch == 'main') ||
+      github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          fetch-depth: 0
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Install
+        run: python -m pip install -e .
+      - name: Identify the gate
+        run: |
+          # A revert commit needs an author, and it must not borrow a person's.
+          git config user.name "blackheart-mergegate"
+          git config user.email "mergegate@users.noreply.github.com"
+      - name: Re-run once, then revert what broke main
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set +e
+          # The workflows run the gate from the default branch, so a pull request
+          # that *introduces* the gate cannot be gated by it. Say so plainly and
+          # refuse: a gate that cannot run must never read as a gate that passed.
+          python -c "import blackheart.mergegate" 2>/dev/null || {
+            echo "::error::the merge gate is not on the default branch yet (this pull request introduces it); merge it by hand"
+            exit 1
+          }
+          run_id="${{ github.event.inputs.run_id }}"
+          if [ -n "$run_id" ]; then
+            python -m blackheart mergegate rescue \
+              --repo "$GITHUB_REPOSITORY" --run-id "$run_id" --apply
+          else
+            python -m blackheart mergegate rescue \
+              --repo "$GITHUB_REPOSITORY" --apply
+          fi
+          code=$?
+          if [ "$code" -eq 3 ]; then
+            echo "::notice::the rescue is waiting for the re-run to finish"
+            exit 0
+          fi
+          exit "$code"

@@ -5,6 +5,11 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+  # A pull request opened with GITHUB_TOKEN does not raise a pull_request
+  # event (GitHub suppresses the events its own token causes), so the run that
+  # gates a bot-opened pull request is started by name from `auto-pr` and
+  # `mergegate rescue`. Without this trigger those runs cannot exist.
+  workflow_dispatch:
 
 jobs:
   test:

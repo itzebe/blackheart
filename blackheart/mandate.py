@@ -286,24 +286,34 @@ RESTRICTIONS: tuple[Restriction, ...] = (
         key="auto-merge-only-a-verified-change",
         title="A change reaches main only green, clean and verified end to end",
         rule=(
-            "The merge workflow squashes a pull request only when it is not a "
-            "draft, its head is a branch in this repository (never a fork), it "
-            "carries no ``no-automerge`` veto, and ``ci`` on its own head has "
-            "concluded successfully; it names that head in the merge, so a commit "
-            "pushed after the run is never merged, and it refuses a change that "
-            "carries a finding or submission artifact. No label is needed: the "
-            "change merges itself once it is green, and the merged commit is "
-            "confirmed afterwards to touch only the change."
+            "A pushed branch gets its pull request (``auto-pr``), and the merge "
+            "gate squashes a pull request only when it is not a draft, its head is "
+            "a branch in this repository (never a fork), it carries no "
+            "``no-automerge`` veto, and ``ci`` on its own head has concluded "
+            "successfully; the merge names that head, so a commit pushed after the "
+            "run is never merged, and a change that carries a finding or a "
+            "submission package is refused. No label is needed: the change merges "
+            "itself once it is green. A red ``main`` repairs itself -- the failing "
+            "head is re-run once, and if it fails again and its parent was green "
+            "the commit is reverted through its own pull request rather than "
+            "patched by a machine -- and anything that cannot be attributed "
+            "escalates to a person instead of reverting."
         ),
         may_not=(
             "merge a draft, a conflicted pull request, a fork, or a head that is not green",
             "merge a commit other than the one ci verified",
             "merge a change whose evidence was not re-run on the tree being merged",
             "merge a change that carries a finding, an evidence record or a submission package",
+            "patch a defect on main automatically, or revert a commit that is not the one that broke it",
+            "keep reverting when the breakage cannot be attributed to a single commit",
         ),
         enforced_by=(
+            "blackheart/mergegate.py",
             ".github/workflows/auto-merge.yml",
+            ".github/workflows/auto-pr.yml",
+            ".github/workflows/rescue-main.yml",
             ".github/workflows/ci.yml",
+            "tests/test_mergegate.py",
             "docs/RESTRICTIONS.md",
         ),
         why=(
@@ -311,7 +321,12 @@ RESTRICTIONS: tuple[Restriction, ...] = (
             "for the run on the exact head that will be merged is what separates a "
             "gate from a ritual. The trust boundary is the repository: a branch here "
             "already needs push access, so requiring a manual label added a human "
-            "step without adding a check, while a fork needs one that it never had."
+            "step without adding a check, while a fork needs one that it never had. "
+            "The same reasoning reaches the two ends of the chain: a branch nobody "
+            "opened a pull request for is work nobody reviews, and a red main that "
+            "waits for a person is a tree every later measurement is taken over "
+            "unproven. A machine may restore the last known-good state; it may not "
+            "invent a fix."
         ),
         if_broken=(
             "An unverified change lands on main, and the next measurement is taken "
@@ -445,22 +460,47 @@ def check() -> list[str]:
     if merge is None:
         problems.append("the merge restriction is missing")
     else:
-        workflow = ROOT / ".github/workflows/auto-merge.yml"
-        if workflow.exists():
-            text = workflow.read_text(encoding="utf-8")
-            if "head.repo.full_name == github.repository" not in text:
+        # The gate moved out of YAML and into a tested module, so the check reads
+        # the module for the conditions and the workflows for the delegation: a
+        # workflow that stops calling the gate is a broken restriction even when
+        # the gate is intact, and a gate that loses a condition is broken even
+        # when the workflow still calls it.
+        gate = ROOT / "blackheart/mergegate.py"
+        if not gate.exists():
+            problems.append("the merge gate module is missing: blackheart/mergegate.py")
+        else:
+            text = gate.read_text(encoding="utf-8")
+            if "cross_repository" not in text or "fork" not in text:
                 problems.append(
-                    "the merge workflow does not require a head branch in this "
-                    "repository, so a fork could be merged")
+                    "the merge gate does not refuse a head from a fork")
             if "no-automerge" not in text:
+                problems.append("the merge gate does not honour the no-automerge veto")
+            if "pr.draft" not in text:
                 problems.append(
-                    "the merge workflow does not honour the no-automerge veto")
-            if "draft == false" not in text:
-                problems.append(
-                    "the merge workflow does not require a non-draft pull request")
+                    "the merge gate does not require a non-draft pull request")
             if "--match-head-commit" not in text:
+                problems.append("the merge gate does not name the head it verified")
+            if "research/private/" not in text:
                 problems.append(
-                    "the merge workflow does not name the head it verified")
+                    "the merge gate does not refuse a change carrying finding artifacts")
+            if 'parent_conclusion != "success"' not in text:
+                problems.append(
+                    "the rescue does not refuse to revert a commit whose parent was red")
+            if "rescue_exists" not in text:
+                problems.append(
+                    "the rescue does not stop after one revert for the same head")
+
+        expected = {
+            ".github/workflows/auto-merge.yml": "mergegate decide",
+            ".github/workflows/auto-pr.yml": "mergegate open-pr",
+            ".github/workflows/rescue-main.yml": "mergegate rescue",
+        }
+        for path, call in expected.items():
+            workflow = ROOT / path
+            if not workflow.exists():
+                problems.append(f"the merge workflow is missing: {path}")
+            elif call not in workflow.read_text(encoding="utf-8"):
+                problems.append(f"{path} does not call `blackheart {call}`")
     return problems
 
 

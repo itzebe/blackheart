@@ -5860,6 +5860,75 @@ def cmd_mission_integrity(args: argparse.Namespace) -> int:
     return mission_main(list(getattr(args, "mission_args", []) or []))
 
 
+def cmd_mergegate(args: argparse.Namespace) -> int:
+    """The unattended chain: open the pull request, merge it, or rescue a red main."""
+    from . import mergegate
+
+    argv = list(getattr(args, "mergegate_args", []) or [])
+    if not argv:
+        print("usage: blackheart mergegate {decide,open-pr,rescue,status} --repo OWNER/NAME")
+        return 2
+    action, rest = argv[0], argv[1:]
+    parser = argparse.ArgumentParser(prog=f"blackheart mergegate {action}")
+    parser.add_argument("--repo", required=True, help="OWNER/NAME")
+    parser.add_argument("--json", action="store_true", help="emit the decision as JSON")
+    parser.add_argument("--apply", action="store_true",
+                        help="perform the action; without it the decision is printed only")
+    if action == "decide":
+        parser.add_argument("--pr", type=int, help="pull request number")
+        parser.add_argument("--head-sha", help="resolve the pull request by head commit")
+        parser.add_argument("--wait-minutes", type=int, default=0,
+                            help="wait this long for a running ci before deciding")
+    elif action == "open-pr":
+        parser.add_argument("--branch", required=True)
+        parser.add_argument("--base", default=None)
+        parser.add_argument("--no-dispatch-ci", action="store_true")
+    elif action == "rescue":
+        parser.add_argument("--run-id", type=int, default=None)
+        parser.add_argument("--no-rerun", action="store_true",
+                            help="revert without re-running the failed jobs first")
+        parser.add_argument("--wait-minutes", type=int, default=90)
+        parser.add_argument("--root", default=".", help="the checkout the revert runs in")
+    elif action != "status":
+        print(f"unknown mergegate action {action!r}")
+        return 2
+    opts = parser.parse_args(rest)
+
+    gh = mergegate.Gh(opts.repo)
+    if action == "decide":
+        decision = mergegate.decide_and_merge(
+            gh, number=opts.pr, head_sha=opts.head_sha,
+            wait_minutes=opts.wait_minutes, apply=opts.apply,
+        )
+    elif action == "open-pr":
+        decision = mergegate.open_pull_request_for(
+            gh, branch=opts.branch, base=opts.base,
+            dispatch_ci=not opts.no_dispatch_ci, apply=opts.apply,
+        )
+    elif action == "rescue":
+        decision = mergegate.rescue_main(
+            gh, git=mergegate.Git(opts.root), run_id=opts.run_id,
+            rerun_allowed=not opts.no_rerun, wait_minutes=opts.wait_minutes,
+            apply=opts.apply,
+        )
+    else:
+        snapshot = mergegate.status(gh)
+        print(json.dumps(snapshot, indent=2))
+        return 0
+
+    if opts.json:
+        print(json.dumps({"action": decision.action, "reason": decision.reason}, indent=2))
+    else:
+        print(f"{decision.action}: {decision.reason}")
+    if decision.action == mergegate.WAIT:
+        return 3
+    if decision.action == mergegate.REFUSE:
+        return 1
+    # MERGE, OPEN, REVERT, NOOP and ESCALATE are all "the tool did its job and
+    # said what it found"; an escalation names the person who must decide.
+    return 0
+
+
 def cmd_restrictions(args: argparse.Namespace) -> int:
     """The operating restrictions, each bound to the mechanism that enforces it."""
     from . import mandate
@@ -17534,6 +17603,15 @@ def build_parser() -> argparse.ArgumentParser:
         "mission_args", nargs=argparse.REMAINDER,
         help="start|status|guard|complete|finish|checkpoint|recover ...")
     mi.set_defaults(func=cmd_mission_integrity)
+
+    mg = sub.add_parser(
+        "mergegate",
+        help="the unattended chain: open the pull request, merge a green one, rescue a red main",
+    )
+    mg.add_argument(
+        "mergegate_args", nargs=argparse.REMAINDER,
+        help="decide|open-pr|rescue|status [options]")
+    mg.set_defaults(func=cmd_mergegate)
 
     cmp = sub.add_parser(
         "completeness",

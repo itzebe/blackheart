@@ -2,80 +2,102 @@
 
 A bare checkout reaches a merged pull request with no human step: the repository
 installs its own pinned toolchain, the compatibility gate refuses a target it
-cannot verify, and CI is the merge gate. Two decisions stay human by
-construction -- a finding's confirmation and a submission package -- and the
-auto-merge workflow refuses to touch either.
+cannot verify, and `ci` on the pull request's own head is the merge gate. Two
+decisions stay human by construction -- a finding's confirmation and a
+submission package -- and the gate refuses to touch either.
+
+The conditions live in `blackheart/mergegate.py`, not in YAML, so they are
+asserted here by calling them; the workflows are asserted only for the thing a
+workflow can still get wrong, which is to stop calling the gate.
 """
 
 from __future__ import annotations
 
 from pathlib import Path
 
-WORKFLOWS = Path(__file__).resolve().parents[1] / ".github" / "workflows"
+from blackheart import mergegate
+
+ROOT = Path(__file__).resolve().parents[1]
+WORKFLOWS = ROOT / ".github" / "workflows"
 
 
 def _workflow(name: str) -> str:
     return (WORKFLOWS / name).read_text(encoding="utf-8")
 
 
-def test_auto_merge_is_gated_by_checks_not_by_a_decision():
-    text = _workflow("auto-merge.yml")
-    # The merge is automatic: no label is required, and the workflow waits for the
-    # `ci` workflow on this head before merging. `gh pr merge --auto` is *not*
-    # enough: GitHub only waits for *required* checks, and a repository with none
-    # configured merges the moment auto-merge is armed -- which is how #428 merged
-    # mid-run.
-    assert "--workflow ci" in text
-    assert "gh pr merge --squash" in text
-    assert "gh pr merge --auto" not in text
-    assert "pull_request" in text
-    assert "contains(github.event.pull_request.labels.*.name, 'automerge')" not in text
+def _pr(**overrides) -> mergegate.PullRequest:
+    base = dict(
+        number=1, url="u", state="OPEN", draft=False, head_sha="a" * 40,
+        head_ref="feature/x", cross_repository=False, labels=(), base_ref="main",
+        title="t",
+    )
+    base.update(overrides)
+    return mergegate.PullRequest(**base)
 
 
-def test_auto_merge_needs_no_label_and_refuses_a_fork():
+def _run(**overrides) -> mergegate.Run:
+    base = dict(
+        database_id=1, event="pull_request", status="completed",
+        conclusion="success", head_sha="a" * 40,
+    )
+    base.update(overrides)
+    return mergegate.Run(**base)
+
+
+def test_the_merge_is_gated_by_a_run_and_not_by_a_decision():
+    # Green is a fact about the run on this head, and nothing else merges.
+    assert mergegate.merge_decision(_pr(), _run()).action == mergegate.MERGE
+    assert mergegate.merge_decision(_pr(), _run(conclusion="failure")).action == mergegate.REFUSE
+    assert mergegate.merge_decision(_pr(), _run(status="in_progress")).action == mergegate.WAIT
+    # `gh pr merge --auto` is *not* the gate: GitHub only waits for *required*
+    # checks, and a repository with none configured merges the moment auto-merge
+    # is armed -- which is how #428 merged mid-run.
+    gate = (ROOT / "blackheart/mergegate.py").read_text(encoding="utf-8")
+    assert "--auto" not in gate
+    for name in ("auto-merge.yml", "auto-pr.yml", "rescue-main.yml"):
+        assert "mergegate" in _workflow(name), name
+
+
+def test_the_gate_needs_no_label_and_refuses_a_fork():
     """The gate is the repository, not a tick someone has to remember.
 
     A head branch in this repository already requires push access, so a label
-    added a human step without adding a check. A fork never had that access, and
-    a labelled fork used to be mergeable -- `no-automerge` is the veto that
-    remains, and the merge names the head ci verified.
+    added a human step without adding a check. A fork never had that access.
     """
-    text = _workflow("auto-merge.yml")
-    assert "head.repo.full_name == github.repository" in text
-    assert "!contains(github.event.pull_request.labels.*.name, 'no-automerge')" in text
-    assert "--match-head-commit" in text
-    # A commit pushed after ci ran is not merged by this run.
-    assert '--json headRefOid --jq .headRefOid' in text
-    assert 'if [ "$now" != "$head" ]' in text
-    # The wait covers a real run: 63-95 minutes measured, so 90 was too short.
-    assert "seq 1 180" in text
+    assert mergegate.merge_decision(_pr(cross_repository=True), _run()).action == mergegate.REFUSE
+    assert mergegate.merge_decision(_pr(draft=True), _run()).action == mergegate.WAIT
+    assert mergegate.merge_decision(
+        _pr(labels=("no-automerge",)), _run()
+    ).action == mergegate.WAIT
+    assert mergegate.VETO_LABEL == "no-automerge"
+    # The head ci verified is the head that is merged.
+    assert "--match-head-commit" in (ROOT / "blackheart/mergegate.py").read_text(encoding="utf-8")
 
 
-def test_the_merge_gate_is_idempotent_under_a_duplicate_trigger():
-    """One pull request, one merge -- and no red run on a merge that succeeded.
-
-    Opening a PR and labelling it fire two ``pull_request`` events, so two runs
-    waited for the same ``ci`` and then raced to merge. The loser exited 1 with
-    "Merge already in progress", which reports a failure for a change that did
-    merge. The gate is now serialised per pull request and treats an already
-    merged state -- before or after the merge call -- as success.
-    """
-    text = _workflow("auto-merge.yml")
-    assert "concurrency:" in text
-    assert "group: auto-merge-${{ github.event.pull_request.number }}" in text
-    assert "cancel-in-progress: false" in text
-    assert '--json state --jq .state' in text
-    assert '"$state" = "MERGED"' in text
-    # The merge call is guarded: a failure is re-checked, not reported blindly.
-    assert "if gh pr merge --squash" in text
+def test_a_duplicate_trigger_does_not_paint_a_merged_change_red():
+    """Two events for one pull request must not produce a red run on a success."""
+    workflow = _workflow("auto-merge.yml")
+    assert "concurrency:" in workflow
+    assert "cancel-in-progress: false" in workflow
+    # An already-merged pull request is a no-op, before or after the merge call.
+    assert mergegate.merge_decision(_pr(state="MERGED"), _run()).action == mergegate.NOOP
+    assert mergegate.merge_decision(_pr(state="CLOSED"), _run()).action == mergegate.NOOP
 
 
-def test_auto_merge_refuses_a_finding_or_a_submission_package():
-    text = _workflow("auto-merge.yml")
-    for forbidden in ("research/private/", "MISSION\\.md", "submission",
-                      "\\.finding\\.json"):
-        assert forbidden in text, forbidden
-    assert "exit 1" in text
+def test_the_gate_refuses_a_finding_or_a_submission_package():
+    for forbidden in (
+        "research/private/x/FINDING.md",
+        "MISSION.md",
+        "candidate.submission.json",
+        "x.finding.json",
+        "evidence/e1.txt",
+        "findings/a.json",
+    ):
+        decision = mergegate.merge_decision(_pr(), _run(), changed_paths=[forbidden])
+        assert decision.action == mergegate.REFUSE, forbidden
+    assert mergegate.merge_decision(
+        _pr(), _run(), changed_paths=["blackheart/mergegate.py"]
+    ).action == mergegate.MERGE
 
 
 def test_the_chain_installs_what_it_needs_and_fails_closed():
@@ -85,3 +107,16 @@ def test_the_chain_installs_what_it_needs_and_fails_closed():
     assert "./install.sh" in text
     assert "engines doctor" in text
     assert "compatibility gate BLOCKED" in text
+
+
+def test_the_gate_fails_closed_when_its_own_module_is_not_on_main_yet():
+    """A pull request that introduces the gate cannot be gated by it.
+
+    The workflows check out the default branch, so the module is the one that
+    landed there. Before it lands, the gate must say so and refuse -- never
+    merge, and never fail with an argparse dump that reads like a bug.
+    """
+    for name in ("auto-merge.yml", "auto-pr.yml", "rescue-main.yml"):
+        text = _workflow(name)
+        assert "import blackheart.mergegate" in text, name
+        assert "merge it by hand" in text, name

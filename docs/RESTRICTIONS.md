@@ -20,7 +20,7 @@ the moment its mechanism is bypassed, not when someone notices.
 | 6 | Eligibility is the program's policy, never a score | `blackheart/bounty/gate.py`, `blackheart/doctrine.py`, `tests/test_bounty_gate.py` |
 | 7 | No secret leaves, and no live finding is published | `blackheart/engage/__init__.py`, `.github/workflows/auto-merge.yml`, `blackheart/store_paths.py` |
 | 8 | A lead, a flag and a model claim are never reported as a finding | `skills/finding-triage/SKILL.md`, `blackheart/doctrine.py`, `blackheart/models.py` |
-| 9 | A change reaches main only green, clean and verified end to end | `.github/workflows/auto-merge.yml`, `.github/workflows/ci.yml`, `docs/RESTRICTIONS.md` |
+| 9 | A change reaches main only green, clean and verified end to end | `blackheart/mergegate.py`, `.github/workflows/auto-merge.yml`, `.github/workflows/auto-pr.yml`, `.github/workflows/rescue-main.yml`, `.github/workflows/ci.yml`, `tests/test_mergegate.py`, `docs/RESTRICTIONS.md` |
 | 10 | When an action could reach an out-of-scope system, stop | `blackheart/mindset.py`, `blackheart/doctrine.py`, `AGENTS.md` |
 
 ## 1. Only the operator's authorization authorizes an action
@@ -153,7 +153,7 @@ the moment its mechanism is bypassed, not when someone notices.
 
 ## 9. A change reaches main only green, clean and verified end to end
 
-**Rule.** The merge workflow squashes a pull request only when it is not a draft, its head is a branch in this repository (never a fork), it carries no ``no-automerge`` veto, and ``ci`` on its own head has concluded successfully; it names that head in the merge, so a commit pushed after the run is never merged, and it refuses a change that carries a finding or submission artifact. No label is needed: the change merges itself once it is green, and the merged commit is confirmed afterwards to touch only the change.
+**Rule.** A pushed branch gets its pull request (``auto-pr``), and the merge gate squashes a pull request only when it is not a draft, its head is a branch in this repository (never a fork), it carries no ``no-automerge`` veto, and ``ci`` on its own head has concluded successfully; the merge names that head, so a commit pushed after the run is never merged, and a change that carries a finding or a submission package is refused. No label is needed: the change merges itself once it is green. A red ``main`` repairs itself -- the failing head is re-run once, and if it fails again and its parent was green the commit is reverted through its own pull request rather than patched by a machine -- and anything that cannot be attributed escalates to a person instead of reverting.
 
 **May never:**
 
@@ -161,12 +161,14 @@ the moment its mechanism is bypassed, not when someone notices.
 - merge a commit other than the one ci verified.
 - merge a change whose evidence was not re-run on the tree being merged.
 - merge a change that carries a finding, an evidence record or a submission package.
+- patch a defect on main automatically, or revert a commit that is not the one that broke it.
+- keep reverting when the breakage cannot be attributed to a single commit.
 
-**Why.** 'Green' is a fact about a run, not an opinion about a change. Waiting for the run on the exact head that will be merged is what separates a gate from a ritual. The trust boundary is the repository: a branch here already needs push access, so requiring a manual label added a human step without adding a check, while a fork needs one that it never had.
+**Why.** 'Green' is a fact about a run, not an opinion about a change. Waiting for the run on the exact head that will be merged is what separates a gate from a ritual. The trust boundary is the repository: a branch here already needs push access, so requiring a manual label added a human step without adding a check, while a fork needs one that it never had. The same reasoning reaches the two ends of the chain: a branch nobody opened a pull request for is work nobody reviews, and a red main that waits for a person is a tree every later measurement is taken over unproven. A machine may restore the last known-good state; it may not invent a fix.
 
 **If broken.** An unverified change lands on main, and the next measurement is taken over a tree nobody proved.
 
-**Enforced by:** `.github/workflows/auto-merge.yml`, `.github/workflows/ci.yml`, `docs/RESTRICTIONS.md`.
+**Enforced by:** `blackheart/mergegate.py`, `.github/workflows/auto-merge.yml`, `.github/workflows/auto-pr.yml`, `.github/workflows/rescue-main.yml`, `.github/workflows/ci.yml`, `tests/test_mergegate.py`, `docs/RESTRICTIONS.md`.
 
 ## 10. When an action could reach an out-of-scope system, stop
 
