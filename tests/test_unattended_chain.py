@@ -109,6 +109,23 @@ def test_the_chain_installs_what_it_needs_and_fails_closed():
     assert "compatibility gate BLOCKED" in text
 
 
+def test_a_merge_starts_the_run_that_verifies_the_merged_result():
+    """The gate's own merge raises no `push` event, so it starts the run itself.
+
+    Measured on #597: merged at 07:03, and no `ci` run exists for the merge
+    commit at all -- the merged result was never verified on the default branch.
+    """
+    workflow = _workflow("auto-merge.yml")
+    assert "gh workflow run ci" in workflow
+    assert '"merged": true' in workflow
+    assert "actions: write" in workflow
+    # Only the run that actually merged starts it: two events for one pull
+    # request must not start two verification runs on main.
+    assert mergegate.merge_decision(_pr(), _run()).merged_here is False
+    gate = (ROOT / "blackheart/mergegate.py").read_text(encoding="utf-8")
+    assert "merged_here=True" in gate
+
+
 def test_the_gate_fails_closed_when_its_own_module_is_not_on_main_yet():
     """A pull request that introduces the gate cannot be gated by it.
 
