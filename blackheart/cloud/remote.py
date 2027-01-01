@@ -26,7 +26,17 @@ _TRUTHY = {"1", "on", "true", "yes"}
 
 
 def remote_enabled(env: Optional[Mapping[str, str]] = None) -> bool:
-    return (env or os.environ).get(ENV_REMOTE, "").strip().lower() in _TRUTHY
+    """Route to the machine when one is configured, unless explicitly turned off.
+
+    The operator's instruction is that work runs on the box, so a configured
+    gateway is enough: BLACKHEART_EXECUTE_REMOTE=0 is the local override. A host
+    with no gateway is unchanged, which is why CI behaves as before.
+    """
+    env = env if env is not None else os.environ
+    value = env.get(ENV_REMOTE, "").strip().lower()
+    if value:
+        return value in _TRUTHY
+    return SSHTarget.from_env(env) is not None
 
 
 def run_command(cmd: Sequence[str], cwd: Optional[str] = None, timeout: int = 300, *,
@@ -56,3 +66,24 @@ def run_command(cmd: Sequence[str], cwd: Optional[str] = None, timeout: int = 30
 def default_invoke(cmd, cwd, timeout):
     """The default ``run_external`` runner: the one seam every tool passes through."""
     return run_command(cmd, cwd=cwd, timeout=timeout)
+
+
+def run_remote(command: Sequence[str], source: Optional[str] = None, *,
+               remote_dir: str = "/tmp/blackheart-run", cwd: Optional[str] = None,
+               target: Optional[SSHTarget] = None, timeout: int = 3600) -> dict:
+    """Ship the source to the machine and run the command there.
+
+    This is the half that makes the in-process engines run on the box: they need
+    the tree, not only a binary. The result says which host answered, so a report
+    can never imply local execution of remote work.
+    """
+    from .ssh import upload_tree
+
+    machine = target if target is not None else SSHTarget.from_env()
+    if machine is None:
+        raise SSHUnavailable("no gateway configured: set BLACKHEART_INSTABOX_SSH")
+    files = upload_tree(machine, source, remote_dir) if source else 0
+    where = cwd or remote_dir
+    line = "cd %s && %s" % (shlex.quote(where), " ".join(shlex.quote(str(c)) for c in command))
+    out = machine.run(line, timeout=timeout)
+    return {"host": f"{machine}", "files": files, "cwd": where, "output": out}
