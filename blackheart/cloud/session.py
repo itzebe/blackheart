@@ -144,6 +144,25 @@ def sync_repo(runner: CloudRunner, repo: Path, *, remote_name: str = "repo.tar.g
     return sync
 
 
+def remote_command(command: str) -> tuple[str, str]:
+    """The command as the machine must run it, and the note when it was rewritten.
+
+    The machine runs the synced tree on ``PYTHONPATH`` with its own ``python3``;
+    it has no ``blackheart`` console script installed, so ``blackheart hunt …``
+    exits ``127`` there (measured 2026-12-31). A leading ``blackheart`` token is
+    the operator's own spelling of this CLI, so it becomes
+    ``python3 -m blackheart`` -- and the rewrite is said out loud, never silent.
+    """
+    stripped = command.strip()
+    head, _, tail = stripped.partition(" ")
+    if head != "blackheart":
+        return command, ""
+    rest = f" {tail}" if tail else ""
+    return f"python3 -m blackheart{rest}", (
+        "the machine has no `blackheart` console script: it runs `python3 -m blackheart`"
+    )
+
+
 def session_env(runner: CloudRunner) -> dict:
     """The environment the remote run gets: the tree, and *no* credential.
 

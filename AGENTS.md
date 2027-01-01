@@ -998,7 +998,12 @@ import closure).
   blocked task, never a reason to run locally: the module has no local path.
   Every dispatch goes through it -- `cloud execute`/`connect`/`doctor`,
   `CloudRunner.open`, and every scheduler executor (`get_executor`),
-  `BLACKHEART_REQUIRE_CLOUD=1` making it mandatory for all jobs. Ten tasks share
+  `BLACKHEART_REQUIRE_CLOUD=1` making it mandatory for all jobs -- and so does
+  the local-work gate: a heavy command typed here **brings the machine up first**
+  (start/resume, wait, verify) and only then refuses, so the box is up before any
+  work is done; `HEAVY_COMMANDS` and the `_refuse_local_work` call sites are held
+  equal by `tests/test_cloud_policy.py`, and `BLACKHEART_START_BEFORE_WORK=0`
+  stops the start without ever allowing the work to run locally. Ten tasks share
   one startup (per-machine thread lock + cached identity; `flock` across
   processes; a readiness record that is re-verified, not trusted), a crash
   mid-start attaches to the operation in flight, and a lock that cannot be taken

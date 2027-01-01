@@ -11897,22 +11897,86 @@ def cmd_cloud_lifecycle(args: argparse.Namespace) -> int:
 EXIT_CLOUD_LOCAL_WORK_REFUSED = 2
 
 
+def _machine_ready_for_work(command: str) -> Optional[str]:
+    """Bring the machine up before the work, or say why it could not be.
+
+    The declaration says this repository's work runs on the machine, so the gate
+    makes the machine ready *at the moment work is attempted* instead of leaving
+    it to a second command the operator has to remember: the barrier starts or
+    resumes the box, waits, and proves it with a real command. A machine that
+    cannot be made ready is reported with its classification and the work still
+    does not run here -- there is no path from this function to a local run.
+    """
+    from .cloud.policy import cloud_machine_default, start_before_work
+
+    if not start_before_work():
+        return None
+    try:
+        from .cloud.lifecycle import MachineUnavailable, ensure_execution_environment_ready
+    except Exception as exc:  # pragma: no cover - the module ships with the package
+        return f"cloud: the machine was not started ({type(exc).__name__}: {exc})"
+    try:
+        identity = ensure_execution_environment_ready(
+            selector=cloud_machine_default(), task_id=f"prework-{command}",
+        )
+    except MachineUnavailable as exc:
+        return (
+            f"cloud: the machine is not ready ({exc.classification}): {exc}"
+        )
+    except Exception as exc:  # a barrier bug must not become a local run
+        return f"cloud: the machine could not be started ({type(exc).__name__}: {exc})"
+    how = "started" if identity.started else "reused"
+    took = f", {identity.duration_ms} ms" if identity.duration_ms else ""
+    return (
+        f"cloud: machine {identity.name} is up and verified "
+        f"({how}{took}; {identity.host} {identity.kernel})"
+    )
+
+
+def _exact_handoff(command: str) -> str:
+    """The operator's own command line, in the form that runs it on the machine.
+
+    Empty when this process is not the operator's shell (a handler called
+    directly, a test), so the remedy is never a command nobody typed.
+    """
+    import shlex
+
+    argv = sys.argv[1:]
+    if argv[:1] != [command]:
+        return ""
+    return (
+        "  your command:  blackheart cloud session -- "
+        f"{shlex.join(['python3', '-m', 'blackheart', *argv])}"
+    )
+
+
 def _refuse_local_work(command: str):
     """Refuse a heavy command that must run on the machine; ``None`` means go.
 
     A repository that declares cloud execution (``.blackheart-cloud.json``) runs
-    its work on the machine whenever the credential is present. Returning an exit
-    code instead of raising keeps every caller's own output conventions, and the
-    message names the exact command to run instead plus the one flag that says
-    "I mean it, locally" -- a declaration is a default, not a cage, but silence
-    is never local.
+    its work on the machine whenever the credential is present, and the gate
+    brings that machine up before it refuses -- the box is up before any work is
+    done, not after a second command. Returning an exit code instead of raising
+    keeps every caller's own output conventions, and the message names the exact
+    command to run instead plus the one flag that says "I mean it, locally" -- a
+    declaration is a default, not a cage, but silence is never local.
     """
     from .cloud.policy import require_cloud_execution
 
     message = require_cloud_execution(command)
     if message is None:
         return None
-    print(message, file=sys.stderr)
+    ready = _machine_ready_for_work(command)
+    if ready:
+        print(ready, file=sys.stderr)
+    else:
+        print(
+            "  the machine was not started by this gate "
+            "(BLACKHEART_START_BEFORE_WORK=0): blackheart cloud lifecycle",
+            file=sys.stderr,
+        )
+    handoff = _exact_handoff(command)
+    print(f"{message}\n{handoff}" if handoff else message, file=sys.stderr)
     return EXIT_CLOUD_LOCAL_WORK_REFUSED
 
 
@@ -12213,6 +12277,11 @@ def cmd_cloud_execute(args: argparse.Namespace) -> int:
     # One argument is a shell string; several are joined into one (the API's
     # `cmd` is a single string, and the remote shell parses it).
     cmd = args.command[0] if len(args.command) == 1 else " ".join(args.command)
+    from .cloud.session import remote_command
+
+    cmd, rewrite_note = remote_command(cmd)
+    if rewrite_note:
+        print(f"# {rewrite_note}")
     try:
         res = runner.execute(cmd, timeout_seconds=args.timeout, check=False)
     except CloudError as exc:
@@ -12271,7 +12340,16 @@ def cmd_cloud_policy(args: argparse.Namespace) -> int:
         print("policy: none declared (a task may run locally)")
     print(f"  machine required here: {'yes' if required else 'no'}")
     if required:
-        print("  heavy commands must run as: blackheart cloud session -- blackheart <command>")
+        from .cloud.policy import start_before_work
+
+        print(
+            "  heavy commands must run as: "
+            "blackheart cloud session -- python3 -m blackheart <command>"
+        )
+        print(
+            "  machine brought up when work is attempted: "
+            f"{'yes' if start_before_work() else 'no (BLACKHEART_START_BEFORE_WORK=0)'}"
+        )
     return EXIT_CLOUD_OK
 
 
@@ -12293,7 +12371,7 @@ def cmd_cloud_session(args: argparse.Namespace) -> int:
         return EXIT_CLOUD_FAILED
     if not args.command and not getattr(args, "status", False):
         print("cloud: a session needs a command, e.g. "
-              "blackheart cloud session -- blackheart hunt --target vulnerable",
+              "blackheart cloud session -- python3 -m blackheart hunt --target vulnerable",
               file=sys.stderr)
         return EXIT_CLOUD_FAILED
 
