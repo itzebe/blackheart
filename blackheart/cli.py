@@ -5872,6 +5872,8 @@ def cmd_mergegate(args: argparse.Namespace) -> int:
     parser = argparse.ArgumentParser(prog=f"blackheart mergegate {action}")
     parser.add_argument("--repo", required=True, help="OWNER/NAME")
     parser.add_argument("--json", action="store_true", help="emit the decision as JSON")
+    parser.add_argument("--out", metavar="PATH",
+                        help="write the decision to PATH (the workflow reads it)")
     parser.add_argument("--apply", action="store_true",
                         help="perform the action; without it the decision is printed only")
     if action == "decide":
@@ -5916,6 +5918,10 @@ def cmd_mergegate(args: argparse.Namespace) -> int:
         print(json.dumps(snapshot, indent=2))
         return 0
 
+    payload = {"action": decision.action, "reason": decision.reason,
+               "merged": decision.merged_here}
+    if opts.out:
+        Path(opts.out).write_text(json.dumps(payload), encoding="utf-8")
     if opts.json:
         print(json.dumps({"action": decision.action, "reason": decision.reason}, indent=2))
     else:

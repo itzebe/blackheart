@@ -40,7 +40,8 @@ concurrency:
 permissions:
   contents: write
   pull-requests: write
-  actions: read
+  # `read` cannot start the run that verifies the merged result.
+  actions: write
 
 jobs:
   gate:
@@ -72,14 +73,17 @@ jobs:
             echo "::error::the merge gate is not on the default branch yet (this pull request introduces it); merge it by hand"
             exit 1
           }
+          decision=/tmp/mergegate-decision.json
+          rm -f "$decision"
           if [ "${{ github.event_name }}" = "pull_request" ]; then
             python -m blackheart mergegate decide \
               --repo "$GITHUB_REPOSITORY" \
-              --pr "${{ github.event.pull_request.number }}" --apply
+              --pr "${{ github.event.pull_request.number }}" --out "$decision" --apply
           else
             python -m blackheart mergegate decide \
               --repo "$GITHUB_REPOSITORY" \
-              --head-sha "${{ github.event.workflow_run.head_sha }}" --apply
+              --head-sha "${{ github.event.workflow_run.head_sha }}" \
+              --out "$decision" --apply
           fi
           code=$?
           if [ "$code" -eq 3 ]; then
@@ -88,4 +92,16 @@ jobs:
             echo "::notice::the gate is waiting for ci on this head"
             exit 0
           fi
-          exit "$code"
+          if [ "$code" -ne 0 ]; then
+            exit "$code"
+          fi
+          # A merge performed with GITHUB_TOKEN raises no push event, so the
+          # merged result would never be verified on the default branch -- and a
+          # change that is green on its pull request could redden main silently.
+          # Start that run here; `rescue-main` handles it if it fails.
+          if grep -q '"merged": true' "$decision" 2>/dev/null; then
+            base="${{ github.event.repository.default_branch }}"
+            gh workflow run ci --repo "$GITHUB_REPOSITORY" --ref "$base" || \
+              echo "::warning::the merge succeeded but the post-merge ci could not be started"
+          fi
+          exit 0

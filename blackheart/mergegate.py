@@ -86,6 +86,10 @@ ESCALATE = "ESCALATE"
 class Decision:
     action: str
     reason: str
+    # True only when *this* run executed the merge: a merge performed with
+    # GITHUB_TOKEN raises no push event, so the merged result would never be
+    # verified unless this run starts that run itself.
+    merged_here: bool = False
 
     @property
     def is_failure(self) -> bool:
@@ -553,7 +557,7 @@ def decide_and_merge(
 
     merged = gh.merge(pr.number, pr.head_sha)
     if merged.ok:
-        return Decision(MERGE, f"merged #{pr.number} at {pr.head_sha[:8]}")
+        return Decision(MERGE, f"merged #{pr.number} at {pr.head_sha[:8]}", merged_here=True)
 
     # A concurrent run may have merged the same head between the decision and
     # the merge; that is success, not a failure.
