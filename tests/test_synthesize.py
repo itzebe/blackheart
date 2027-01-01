@@ -3313,3 +3313,77 @@ def test_a_postfix_increment_in_a_return_is_modelled() -> None:
     op = target._op_models["bump"]
     assert op.modelled, op.unmodelled
     assert any(e.kind == "add" and e.target == "id" for e in op.effects)
+
+
+# --------------------------------------------------------------------------- #
+# A return whose *value* is computable is not refused because its *condition*
+# is not.
+#
+# Compound's `grantCompInternal` is the shape: two returns folded into one
+# ternary whose condition reads an external balance. The old rule refused the
+# caller with "calls grantCompInternal, which the model could not read" -- a gap
+# about the caller for a reason that belonged to the callee's guard. Measured on
+# the Compound 2021 tree: 6 unmodelled statements across that one construct, and
+# 486 of 690 functions modelled; after the rule, 0 statements and 492.
+# --------------------------------------------------------------------------- #
+
+_COMPOUND_GRANT = """
+// SPDX-License-Identifier: BSD-3-Clause
+pragma solidity ^0.8.10;
+
+interface IComp {
+    function balanceOf(address who) external returns (uint);
+    function transfer(address to, uint amount) external returns (bool);
+}
+
+contract CompGranter {
+    address internal compAddress;
+    mapping(address => uint) public compAccrued;
+
+    function getCompAddress() internal view returns (address) { return compAddress; }
+
+    function grantCompInternal(address user, uint amount) internal returns (uint) {
+        IComp comp = IComp(getCompAddress());
+        uint compRemaining = comp.balanceOf(address(this));
+        if (amount > 0 && amount <= compRemaining) {
+            comp.transfer(user, amount);
+            return 0;
+        }
+        return amount;
+    }
+
+    function claimComp(address holder) public {
+        compAccrued[holder] = grantCompInternal(holder, compAccrued[holder]);
+    }
+}
+"""
+
+
+def _synth(source: str, name: str):
+    surface = {item.name: item for item in scan_source(source, "Grant.sol")}[name]
+    target, report = synthesize(surface)
+    return target, report
+
+
+def test_a_return_condition_on_an_external_call_does_not_refuse_the_caller():
+    target, report = _synth(_COMPOUND_GRANT, "CompGranter")
+
+    assert report.unmodelled_statements == (), report.unmodelled_statements
+    names = {op.name for op in target.ops()}
+    assert "claimComp" in names, "the caller models when its callee's value is computable"
+
+    claim = next(op for op in target.op_models() if op.name == "claimComp")
+    assert any("balanceOf" in key for key in claim.opaques), \
+        "the callee's fork input is lifted to the caller: " + repr(claim.opaques)
+
+
+def test_a_return_whose_value_is_an_external_call_is_still_refused():
+    # The negative: the fix must not turn an uncomputable *value* into a number.
+    source = _COMPOUND_GRANT.replace(
+        "        return amount;\n    }",
+        "        return comp.balanceOf(user);\n    }",
+    )
+    _target, report = _synth(source, "CompGranter")
+
+    assert any("grantCompInternal" in line and "could not read" in line
+               for line in report.unmodelled_statements), report.unmodelled_statements
