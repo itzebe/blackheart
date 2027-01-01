@@ -134,7 +134,7 @@
         }
       ],
       "impact": "self-liquidation after a donation extracts more than the position is worth",
-      "notes": "Reproduced on the EToken accounting desync that is the root cause: donateToReserves debits a user balance without debiting totalBalances, so the recorded total and the sum of user balances diverge. The full self-liquidation chain through RiskManager/Liquidation is not modelled."
+      "notes": "Reproduced on the EToken accounting desync that is the root cause: donateToReserves debits a user balance without debiting totalBalances, so the recorded total and the sum of user balances diverge. The full self-liquidation chain through RiskManager/Liquidation is not modelled. HONEST LIMIT (measured 2027-01-01): the `invariant` block below is written for a hand-built target (`eTokenLookup.attacker.users`); over the source model EToken's accounting lives in `assetStorage`, so the declared paths resolve only against the case's own seed and the claim can no longer be broken -- the run is a bounded negative at depth 2 over 24 modelled operations, not a clean result. The model gap is the `assetStorage` struct (237/433 functions modelled on this tree)."
     },
     {
       "id": "cream-2021-reentrancy",

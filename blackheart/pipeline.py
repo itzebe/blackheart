@@ -755,6 +755,42 @@ def _no_invariant(target: Any) -> str:
             "to falsify; an empty invariant set is not a clean result")
 
 
+def _written_state_roots(target: Any) -> set[str]:
+    """The first path segment of every state location a modelled operation writes.
+
+    An invariant over a location nothing writes can never be broken by the
+    search, so evaluating it holds vacuously. This is the check that catches an
+    invariant written for a *different* model: the euler benchmark case declares
+    `eTokenLookup.attacker.users`, the seed creates that subtree, and no EToken
+    operation touches it -- the target's own accounting is `users`/`totalBalances`.
+    """
+    roots: set[str] = set()
+    models = target.op_models() if hasattr(target, "op_models") else ()
+    for model in models:
+        for step in getattr(model, "ordered", ()) or ():
+            name = getattr(step, "target", "")
+            if not getattr(step, "kind", "") or not name:
+                continue
+            if getattr(step, "local", False):
+                continue
+            root = str(name).split("[")[0].split(".")[0].strip()
+            if root:
+                roots.add(root)
+    return roots
+
+
+def _unasserted_declared(target: Any) -> str:
+    """The reason a declared invariant the model cannot evaluate blocks a clean."""
+    unasserted = getattr(target, "unasserted_invariants", ()) or ()
+    if not unasserted:
+        return ""
+    named = "; ".join(
+        f"{inv_id} needs {', '.join(missing)}" for inv_id, missing in unasserted)
+    return ("a caller-declared invariant names state this model does not carry, so "
+            "it could never be evaluated and the search did not test it: "
+            f"{named}; a vacuous invariant is not a clean result")
+
+
 def _model_never_moved(target: Any, attempts: int = 4) -> str:
     """The reason a clean search over an inert model is not a clean result.
 
@@ -3311,6 +3347,12 @@ def _run_protocol_source_pipeline(
             result.reasons = [truncated]
             _stage(result, "certify", "INCOMPLETE", truncated)
             return result
+        unasserted = _unasserted_declared(target)
+        if unasserted:
+            result.status = "INCOMPLETE"
+            result.reasons = [unasserted]
+            _stage(result, "certify", "INCOMPLETE", unasserted)
+            return result
         empty = _no_invariant(target)
         if empty:
             result.status = "INCOMPLETE"
@@ -3686,6 +3728,7 @@ def _discover_control(config: PipelineConfig, files: dict[str, str],
 
 def _apply_model_config(target: Any, config: PipelineConfig) -> None:
     """Attach a declared seed and caller invariants to a built target."""
+    own_keys = set(target.reset())
     if config.seed:
         # Overlay, never replace: the model already seeds declared initialisers
         # and inherited constants, and replacing them zeroed a divisor and
@@ -3695,13 +3738,48 @@ def _apply_model_config(target: Any, config: PipelineConfig) -> None:
         return
     from .ingest.protocol import ProtocolTarget
 
+    # An invariant that names state the model does not carry can never be
+    # evaluated: its predicate reads an absent path and holds vacuously, so the
+    # search reports NO_VIOLATION over a claim it never tested. Mesured on the
+    # euler benchmark case, whose declared conservation invariant was written
+    # for a hand-built target (`eTokenLookup.attacker.users`) and read as a
+    # clean result over a source model that has no such path.
+    # A declared path that only the *seed* created is foreign to the model: no
+    # operation writes it, so its invariant can never be broken and evaluating it
+    # is a vacuous clean. The euler case declared `eTokenLookup.attacker.users`
+    # for a hand-built target; over the source model that subtree exists only
+    # because the case seeded it, while the contract's own accounting lives in
+    # `EToken` -- the search reported NO_VIOLATION over a claim it could not test.
+    seeded_only = set(target.reset()) - own_keys
+    written = _written_state_roots(target)
+    unasserted: list[tuple[str, tuple[str, ...]]] = []
+    evaluable: list[Any] = []
+    for spec in config.extra_invariants:
+        required = getattr(spec, "requires", ())
+        if not required:
+            evaluable.append(spec)
+            continue
+        missing = spec.missing_paths(target.reset(), config.contract_name or "")
+        if missing:
+            unasserted.append((spec.inv_id, missing))
+            continue
+        # Inert, not "partly unwritten": a conservation claim is *supposed* to
+        # catch a side nothing debits (that is the desync bug), so the claim is
+        # vacuous only when no required path moves at all.
+        moved = any(path.split(".")[0] in written for path in required)
+        foreign = tuple(path for path in required
+                        if path.split(".")[0] in seeded_only) if not moved else ()
+        if foreign or spec.evaluate(target.reset()) is None:
+            unasserted.append((spec.inv_id, foreign or required))
+        else:
+            evaluable.append(spec)
+    target.unasserted_invariants = tuple(unasserted)
     if isinstance(target, ProtocolTarget):
         contract = config.contract_name or next(iter(target.targets), "")
-        for spec in config.extra_invariants:
+        for spec in evaluable:
             target.extra_invariants.append((contract, spec))
     else:
-        target._invariants = tuple(target.invariants()) + tuple(
-            config.extra_invariants)
+        target._invariants = tuple(target.invariants()) + tuple(evaluable)
 
 
 def _coverage_gap_reason(model_coverage: dict) -> str:
@@ -4386,6 +4464,12 @@ def _run_source_pipeline(config: PipelineConfig) -> PipelineResult:
             result.status = "INCOMPLETE"
             result.reasons = [truncated]
             _stage(result, "certify", "INCOMPLETE", truncated)
+            return result
+        unasserted = _unasserted_declared(target)
+        if unasserted:
+            result.status = "INCOMPLETE"
+            result.reasons = [unasserted]
+            _stage(result, "certify", "INCOMPLETE", unasserted)
             return result
         empty = _no_invariant(target)
         if empty:

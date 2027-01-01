@@ -53,6 +53,31 @@ class InvariantSpec:
     title: str
     predicate: Callable[[Any], bool]
     severity_if_broken: str = "high"
+    #: Dotted state paths the predicate needs to be *evaluable*. An invariant
+    #: whose state the model does not carry is not a claim about this model: a
+    #: predicate that reads an absent path holds vacuously, and a vacuous clean
+    #: is the one result this repository refuses. Empty for a derived invariant
+    #: (its names come from the model it was derived from).
+    requires: tuple[str, ...] = ()
+
+    def missing_paths(self, state: Any, scope: str = "") -> tuple[str, ...]:
+        """The ``requires`` paths that do not resolve in ``state``.
+
+        ``scope`` is the contract name a composed model namespaces its state by:
+        a manifest declares a path inside the contract, so it is resolved against
+        the whole state first and then against ``state[scope]``.
+        """
+        def _resolves(node: Any, path: str) -> bool:
+            for part in path.split("."):
+                if not isinstance(node, dict) or part not in node:
+                    return False
+                node = node[part]
+            return True
+
+        inner = state.get(scope) if scope and isinstance(state, dict) else None
+        return tuple(path for path in self.requires
+                     if not _resolves(state, path)
+                     and not _resolves(inner, path))
 
     def evaluate(self, state: Any) -> Optional[bool]:
         """True / False / None (``None`` = could not evaluate on this state).

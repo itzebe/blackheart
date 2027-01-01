@@ -411,9 +411,11 @@ def case_invariants(case: "Case") -> tuple:
 
     The only shape a manifest can express is a conservation property over named
     state paths: ``{"id", "balances", "supply"}`` asserts that every
-    ``balances[*].balance`` sums to ``supply``. An absent path is treated as
-    holding (the deployment is not set up yet), never as a violation -- the same
-    rule the declared Euler seed uses.
+    ``balances[*].balance`` sums to ``supply``. A path the state does not carry
+    in the declared shape is **unevaluable** (``None``), never "holding": the
+    invariant the Euler case declares is written for a hand-built target, and
+    reading its absent path as satisfied is what made a source model report
+    NO_VIOLATION over a claim it never tested.
     """
     if not case.invariant:
         return ()
@@ -431,13 +433,24 @@ def case_invariants(case: "Case") -> tuple:
         raise ValueError(
             f"case {case.id!r} declares an invariant without balances/supply paths")
 
-    def _conserved(state: Any) -> bool:
-        balances = _dotted(state, balances_path)
-        supply = _dotted(state, supply_path)
+    def _lookup(state: Any, path: str) -> Any:
+        value = _dotted(state, path)
+        if value is None and case.contract and isinstance(state, dict):
+            # A composed model namespaces its state per contract, and the
+            # manifest writes the path inside the contract.
+            value = _dotted(state.get(case.contract, {}), path)
+        return value
+
+    def _conserved(state: Any) -> Optional[bool]:
+        balances = _lookup(state, balances_path)
+        supply = _lookup(state, supply_path)
         if not isinstance(balances, dict) or not isinstance(supply, int):
-            return True
+            # Unevaluable, not satisfied. A model whose state does not carry the
+            # declared shape cannot break this claim, so a clean search over it
+            # proves nothing about the claim the caller asked for.
+            return None
         return _sum_balances(balances) == supply
 
     return (InvariantSpec(
         inv_id, f"sum of {balances_path}[*].balance must equal {supply_path}",
-        _conserved),)
+        _conserved, requires=(balances_path, supply_path)),)
