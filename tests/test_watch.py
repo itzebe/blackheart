@@ -335,7 +335,10 @@ def _permitted(t) -> bool:
 
 def test_packaged_registry_is_complete_and_independent():
     targets = load_registry()
-    assert len(targets) == 87
+    # 87 + the ten programmes from the operator's 2026-12-31 list (kagi,
+    # betterteam, foxy-commerce, honeycomb, hcaptcha, mega, privamesh, xai,
+    # cypherock, ethermail). All ten carry the default operator gates.
+    assert len(targets) == 97
     assert validate_targets(targets) == []
     groups = {t.group for t in targets}
     assert groups == {"A", "B", "C", "D"}

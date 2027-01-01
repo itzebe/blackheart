@@ -500,7 +500,88 @@
           "provenance": "https://github.com/FraxFinance/fraxtal"
         }
       ],
-      "contracts": [],
+      "contracts": [
+        {
+          "key": "frax-frax",
+          "chain_id": 1,
+          "address": "0x853d955aCEf822Db058eb8505911ED77F175b99e",
+          "name": "FRAX",
+          "proxy": false,
+          "provenance": "https://github.com/FraxFinance/frax-solidity/blob/master/src/types/constants.ts (CONTRACT_ADDRESSES.ethereum)"
+        },
+        {
+          "key": "frax-fxs",
+          "chain_id": 1,
+          "address": "0x3432B6A60D23Ca0dFCa7761B7ab56459D9C964D0",
+          "name": "FXS",
+          "proxy": false,
+          "provenance": "https://github.com/FraxFinance/frax-solidity/blob/master/src/types/constants.ts (CONTRACT_ADDRESSES.ethereum)"
+        },
+        {
+          "key": "frax-vefxs",
+          "chain_id": 1,
+          "address": "0xc8418aF6358FFddA74e09Ca9CC3Fe03Ca6aDC5b0",
+          "name": "veFXS",
+          "proxy": false,
+          "provenance": "https://github.com/FraxFinance/frax-solidity/blob/master/src/types/constants.ts (CONTRACT_ADDRESSES.ethereum)"
+        },
+        {
+          "key": "frax-vefps",
+          "chain_id": 1,
+          "address": "0x574C154C83432B0A45BA3ad2429C3fA242eD7359",
+          "name": "veFPIS",
+          "proxy": false,
+          "provenance": "https://github.com/FraxFinance/frax-solidity/blob/master/src/types/constants.ts (CONTRACT_ADDRESSES.ethereum)"
+        },
+        {
+          "key": "frax-vefxs-boost",
+          "chain_id": 1,
+          "address": "0x59e132164Ec2e48b0714EB6abdb10225Df44dA0e",
+          "name": "veFXS_boost",
+          "proxy": false,
+          "provenance": "https://github.com/FraxFinance/frax-solidity/blob/master/src/types/constants.ts (CONTRACT_ADDRESSES.ethereum)"
+        },
+        {
+          "key": "frax-sfrax",
+          "chain_id": 1,
+          "address": "0xA663B02CF0a4b149d2aD41910CB81e23e1c41c32",
+          "name": "sFRAX",
+          "proxy": false,
+          "provenance": "https://github.com/FraxFinance/frax-solidity/blob/master/src/types/constants.ts (CONTRACT_ADDRESSES.ethereum)"
+        },
+        {
+          "key": "frax-frxeth",
+          "chain_id": 1,
+          "address": "0x5E8422345238F34275888049021821E8E08CAa1f",
+          "name": "frxETH",
+          "proxy": false,
+          "provenance": "https://github.com/FraxFinance/frax-solidity/blob/master/src/types/constants.ts (CONTRACT_ADDRESSES.ethereum)"
+        },
+        {
+          "key": "frax-sfrxeth",
+          "chain_id": 1,
+          "address": "0xac3E018457B222d93114458476f3E3416Abbe38F",
+          "name": "sfrxETH",
+          "proxy": false,
+          "provenance": "https://github.com/FraxFinance/frax-solidity/blob/master/src/types/constants.ts (CONTRACT_ADDRESSES.ethereum)"
+        },
+        {
+          "key": "fraxswap-factory-v2",
+          "chain_id": 1,
+          "address": "0x43eC799eAdd63848443E2347C49f5f52e8Fe0F6f",
+          "name": "FraxswapFactoryV2",
+          "proxy": false,
+          "provenance": "https://github.com/FraxFinance/frax-solidity/blob/master/src/types/constants.ts (CONTRACT_ADDRESSES.ethereum)"
+        },
+        {
+          "key": "fraxswap-factory-v1",
+          "chain_id": 1,
+          "address": "0xB076b06F669e682609fb4a8C6646D2619717Be4b",
+          "name": "FraxswapFactoryV1",
+          "proxy": false,
+          "provenance": "https://github.com/FraxFinance/frax-solidity/blob/master/src/types/constants.ts (CONTRACT_ADDRESSES.ethereum)"
+        }
+      ],
       "eligibility": {
         "ai_agent_allowed": "unknown",
         "participation_authorized": false,
@@ -849,7 +930,40 @@
           "provenance": "https://github.com/MorpheusAIs/Docs"
         }
       ],
-      "contracts": [],
+      "contracts": [
+        {
+          "key": "morpheus-builders",
+          "chain_id": 8453,
+          "address": "0x42BB446eAE6dca7723a9eBdb81EA88aFe77eF4B9",
+          "name": "BuildersV4",
+          "proxy": true,
+          "provenance": "https://github.com/MorpheusAIs/SmartContracts (test/fork/*.fork.test.ts named constants); chain assigned by eth_getCode"
+        },
+        {
+          "key": "morpheus-deposit-pool",
+          "chain_id": 8453,
+          "address": "0x47176B2Af9885dC6C4575d4eFd63895f7Aaa4790",
+          "name": "DepositPool",
+          "proxy": false,
+          "provenance": "https://github.com/MorpheusAIs/SmartContracts (test/fork/*.fork.test.ts named constants); chain assigned by eth_getCode"
+        },
+        {
+          "key": "morpheus-chainlink-consumer",
+          "chain_id": 1,
+          "address": "0xd182263d06FDC463c96190005D6359CC3d3Bbc5e",
+          "name": "ChainLinkDataConsumer",
+          "proxy": true,
+          "provenance": "https://github.com/MorpheusAIs/SmartContracts (test/fork/*.fork.test.ts named constants); chain assigned by eth_getCode"
+        },
+        {
+          "key": "morpheus-deposit-pool-impl",
+          "chain_id": 1,
+          "address": "0xdB10dAEF167eE2233Ba6811457dD24D676FbD670",
+          "name": "DepositPoolImpl",
+          "proxy": false,
+          "provenance": "https://github.com/MorpheusAIs/SmartContracts (test/fork/*.fork.test.ts named constants); chain assigned by eth_getCode"
+        }
+      ],
       "eligibility": {
         "ai_agent_allowed": "unknown",
         "participation_authorized": false,
@@ -5590,6 +5704,600 @@
       ],
       "value_class": "high",
       "notes": "Page states $10,000 or more in the public program and $30,000 or more in the private program for critical vulnerabilities, matching the operator brief."
+    },
+    {
+      "group": "C",
+      "program_status": "UNVERIFIED",
+      "platforms": [
+        "email"
+      ],
+      "policy_urls": [
+        {
+          "url": "https://kagi.com/.well-known/security.txt",
+          "kind": "security-policy",
+          "official": true,
+          "note": "reachable 2026-12-31"
+        }
+      ],
+      "repos": [],
+      "contracts": [],
+      "restrictions": [
+        "Web/service target: a verified AuthorizationRecord is required before any live probe.",
+        "No source advertised; source review is not available."
+      ],
+      "known_issues": [],
+      "focus": [
+        "search",
+        "privacy",
+        "account",
+        "web app"
+      ],
+      "value_class": "medium",
+      "notes": "Operator-supplied 2026-12-31 list entry. Page reachability checked only (HTTP 200); the policy text was NOT read, so the status stays UNVERIFIED rather than ACTIVE. No live testing, no submission. Submit security@kagi.com; operator lists $50-$1,000 (low/low/medium/high).",
+      "slug": "kagi",
+      "name": "Kagi"
+    },
+    {
+      "group": "C",
+      "program_status": "ACTIVE",
+      "platforms": [],
+      "policy_urls": [
+        {
+          "url": "https://www.betterteam.com/bug-bounty",
+          "kind": "program",
+          "official": true,
+          "note": "read 2026-12-31 (page \"Last updated 30 December 2026\", sha256 9412d1ab...); reward table, rules of engagement, request limits, exclusions"
+        }
+      ],
+      "repos": [],
+      "contracts": [],
+      "restrictions": [
+        "NO automated vulnerability scanners, broad crawling or fuzzing. Hand-written scripts that repeat a hand-written request are allowed, under 5 requests/second in total, against a stated request budget.",
+        "Every request a script sends and every page an agent opens counts against that budget.",
+        "Findings from a scanner, an AI tool, or code reading WITHOUT a working proof are not paid; an agent's own summary is not enough \u2014 show the request/response or screenshots.",
+        "Live chat (Intercom) is out of scope; nothing sent there counts as a report.",
+        "Missing security headers, SPF/DKIM/DMARC, non-sensitive cookie flags, clickjacking on non-sensitive pages: explicitly unpaid.",
+        "Signup/sign-in is WorkOS behind a Cloudflare Turnstile human check; the rules forbid working around a block, so an agent cannot create the trial itself \u2014 the operator must.",
+        "The trial needs an address containing \"bugbounty\" at an inbox we can read; this host has send-only SMTP, so verification mail is unreachable without an operator-provided inbox."
+      ],
+      "known_issues": [],
+      "focus": [],
+      "value_class": "medium",
+      "notes": "Policy read 2026-12-31 (sha256 9412d1ab...). Pays every severity: Critical $1,000-2,000, High $400-800, Medium $150-400, Low $50-150 (CVSS v3.1 bands). Email-only: security@betterteam.com, subject 'Bug bounty: <short title>'. AI-assisted work is acceptable PROVIDED the report carries a working proof; the page was updated 2026-12-30. DECISION: best fit on the list for agent-assisted work, but the no-scanner rule means the automated web-scan path must NOT be used here \u2014 hand-crafted requests only. PASS 2026-12-31: s.betterteam.com bucket listing 403 (configured); 42 CT names, 41 live, 5 CNAMEs all resolving, 0 dangling/claimable \u2014 no subdomain takeover. Best paid class needing no applicants: job content in our own trial that runs script in their staff review tool. Details: research/private/programs/BETTERTEAM-PASS-2026-12-31.md",
+      "slug": "betterteam",
+      "name": "Betterteam"
+    },
+    {
+      "group": "C",
+      "program_status": "ACTIVE",
+      "platforms": [
+        "email"
+      ],
+      "policy_urls": [
+        {
+          "url": "https://www.foxy.io/security-contact",
+          "kind": "program",
+          "official": true,
+          "note": "read 2026-12-31 (sha256 ed3d16d9...); severity table P1-P5, scope list, what is closed without reward"
+        }
+      ],
+      "repos": [],
+      "contracts": [],
+      "restrictions": [
+        "Reports from automated scanners, or generated by AI tools WITHOUT manual verification, are closed without reward.",
+        "Theoretical issues without a working PoC are closed without reward.",
+        "Read the Known Issues and Exclusions page before testing; reports that ignore it are closed.",
+        "Test only against accounts and stores you own; severity is rated on impact demonstrated there.",
+        "Email-only submission with PGP; the Open Bug Bounty listing does not replace email."
+      ],
+      "known_issues": [],
+      "focus": [],
+      "value_class": "medium",
+      "notes": "Policy read 2026-12-31 (sha256 ed3d16d9...). Pays P1-P3: P1 Critical $900-2,500, P2 High $300-900, P3 Medium $100-300. Scope: admin.foxycart.com, admin.foxy.io, auth.foxy.io, api.foxycart.com, foxy-demo.foxycart.com, and stores you create on *.foxycart.com. DECISION: good fit \u2014 pays Medium \u2014 but AI-generated reports need manual verification and a PoC, so the automated web-scan path is not usable here.",
+      "slug": "foxy-commerce",
+      "name": "Foxy Commerce"
+    },
+    {
+      "group": "C",
+      "program_status": "UNVERIFIED",
+      "platforms": [
+        "email"
+      ],
+      "policy_urls": [
+        {
+          "url": "https://www.honeycomb.io/security",
+          "kind": "security-policy",
+          "official": true,
+          "note": "reachable 2026-12-31"
+        }
+      ],
+      "repos": [],
+      "contracts": [],
+      "restrictions": [
+        "In scope per the operator list: ui.honeycomb.io and api.honeycomb.io. Live testing needs an AuthorizationRecord."
+      ],
+      "known_issues": [],
+      "focus": [],
+      "value_class": "medium",
+      "notes": "Operator-supplied 2026-12-31 list entry. Page reachability checked only (HTTP 200); the policy text was NOT read, so the status stays UNVERIFIED rather than ACTIVE. No live testing, no submission. Submit security@honeycomb.io with the report in the email body.",
+      "slug": "honeycomb",
+      "name": "Honeycomb"
+    },
+    {
+      "group": "C",
+      "program_status": "ACTIVE",
+      "platforms": [
+        "email",
+        "github"
+      ],
+      "policy_urls": [
+        {
+          "url": "https://github.com/hCaptcha/bounties",
+          "kind": "program",
+          "official": true,
+          "note": "read 2026-12-31 (README.md, sha256 882f76d7b4e05e98...); scope, out-of-scope, false positives and the AI-agent rules"
+        }
+      ],
+      "repos": [],
+      "contracts": [],
+      "restrictions": [
+        "Testing only on test accounts under our control; attacking other users is forbidden by the policy.",
+        "AI-agent reports are eligible ONLY at High or Critical, need a working PoC and human review; an independent AI report without a PoC is not accepted.",
+        "Known-issue corpus (github.com/hcaptcha/bounties/issues) is EMPTY: that is UNVERIFIED, not novel.",
+        "TLS 1.0 on unauthenticated endpoints and header/SPF best practices are documented false positives."
+      ],
+      "known_issues": [],
+      "focus": [],
+      "value_class": "medium",
+      "notes": "Policy read 2026-12-31 (sha256 882f76d7...). Scope: *.hcaptcha.com public endpoints, dashboard.hcaptcha.com, and public code at github.com/hCaptcha. Rewards $50-$1000 (Medium/Large/Critical) via PayPal; Small/Best-practice unpaid. DECISION: poor fit for agent-assisted work \u2014 the policy caps AI-driven reports at High/Critical with a working PoC, which a read-only passive pass cannot reach. CODE REVIEW 2026-12-31 (public repos, read-only): hcaptcha-python fails closed on HTTP/JSON errors and computes passed = success AND score-threshold; sitekey/hostname are surfaced but not enforced, which is the standard pattern and is \"best practice\" (explicitly unpaid). react-hcaptcha is a thin wrapper with no message handling of its own (the widget is minified at js.hcaptcha.com). hcaptcha-wordpress-plugin: ~2,800 superglobal reads, 200 nonce/capability checks across 25+ integration hooks; the unauthenticated upload guard read (UM/Register::verify_upload) is correctly fail-closed for logged-out callers. A full hook audit is a multi-hour job whose plausible class (captcha bypass / fail-open guard) is Medium under their table, i.e. outside the AI-report payout band. No finding in this pass. FINDING HCAPTCHA-2026-12-31-01 (recorded, UNCONFIRMED, medium): in hcaptcha-wordpress-plugin 5.8.0 MemberPress\\Register::guard_uploads() returns before verify() when $_POST[\"mepr_transaction_id\"] is a positive number, so an unauthenticated request to wp_ajax_nopriv_mepr_stripe_confirm_payment reaches the upload path without a solved challenge. Code-level only (no PHP on this host); end-to-end PoC steps in research/private/hcaptcha/REPORT-memberpress-upload-bypass.md; EMAIL.txt drafted. Pays only if their triage rates it High/Critical, which depends on whether MemberPress stores the files web-reachable. PoC EXECUTED 2026-12-31: real Register::guard_uploads() run under PHP 8.3.38 (portable build) with WordPress stubbed - 6/6, bypass on init and on wp_ajax_nopriv_mepr_stripe_confirm_payment, no bypass for 0/abc. Independent review (groq openai/gpt-oss-120b) returned VERDICT: REJECT on the end-to-end framing (no MemberPress write observed, no web-reachability). Report narrowed to the proven guard skip; medium at most; under the program AI rules likely unpaid.",
+      "slug": "hcaptcha",
+      "name": "hCaptcha"
+    },
+    {
+      "slug": "mega",
+      "name": "MEGA",
+      "group": "C",
+      "program_status": "ACTIVE",
+      "platforms": [
+        "email"
+      ],
+      "policy_urls": [
+        {
+          "url": "https://mega.io/bug-bounty",
+          "kind": "bug-bounty",
+          "official": true,
+          "note": "policy read in full 2026-12-31; page dateModified 2025-08-28"
+        }
+      ],
+      "repos": [
+        {
+          "repo": "meganz/sdk",
+          "role": "open-source SDK/client crypto (C++)",
+          "provenance": "https://api.github.com/repos/meganz/sdk (BSD-2-Clause); commit c9b4bb1 2026-12-28 release v10.24.0"
+        }
+      ],
+      "contracts": [],
+      "eligibility": {
+        "ai_agent_allowed": "unknown",
+        "participation_authorized": false,
+        "platform_participation_allowed": false,
+        "nigeria_eligible": "unknown",
+        "kyc_required": "unknown",
+        "notes": [
+          "P",
+          "o",
+          "l",
+          "i",
+          "c",
+          "y",
+          " ",
+          "d",
+          "o",
+          "e",
+          "s",
+          " ",
+          "n",
+          "o",
+          "t",
+          " ",
+          "a",
+          "d",
+          "d",
+          "r",
+          "e",
+          "s",
+          "s",
+          " ",
+          "a",
+          "u",
+          "t",
+          "o",
+          "m",
+          "a",
+          "t",
+          "e",
+          "d",
+          " ",
+          "a",
+          "n",
+          "a",
+          "l",
+          "y",
+          "s",
+          "i",
+          "s",
+          ";",
+          " ",
+          "i",
+          "t",
+          " ",
+          "i",
+          "s",
+          " ",
+          "n",
+          "o",
+          "t",
+          " ",
+          "f",
+          "o",
+          "r",
+          "b",
+          "i",
+          "d",
+          "d",
+          "e",
+          "n",
+          " ",
+          "e",
+          "i",
+          "t",
+          "h",
+          "e",
+          "r",
+          ".",
+          " ",
+          "N",
+          "o",
+          " ",
+          "o",
+          "p",
+          "e",
+          "r",
+          "a",
+          "t",
+          "o",
+          "r",
+          " ",
+          "a",
+          "u",
+          "t",
+          "h",
+          "o",
+          "r",
+          "i",
+          "s",
+          "a",
+          "t",
+          "i",
+          "o",
+          "n",
+          " ",
+          "r",
+          "e",
+          "c",
+          "o",
+          "r",
+          "d",
+          "e",
+          "d",
+          ",",
+          " ",
+          "s",
+          "o",
+          " ",
+          "t",
+          "h",
+          "i",
+          "s",
+          " ",
+          "s",
+          "t",
+          "a",
+          "y",
+          "s",
+          " ",
+          "r",
+          "e",
+          "s",
+          "e",
+          "a",
+          "r",
+          "c",
+          "h",
+          "-",
+          "o",
+          "n",
+          "l",
+          "y",
+          "."
+        ]
+      },
+      "restrictions": [
+        "Submit to bug@mega.io; up to EUR 10,000 per vulnerability, severity classes 1-6.",
+        "First reproducible reporter wins; verdict final; 90 days from verification before disclosure.",
+        "Out of scope: DoS/overload, phishing or anything needing user interaction, weak passwords, >= 2^60 work or a quantum computer, forged TLS, third-party/reseller services, attacks needing a compromised client machine.",
+        "Client behaviour that needs a compromised server is class 4, not class 6 - state the scenario honestly.",
+        "Read-only source review of the public SDK; no traffic to MEGA infrastructure.",
+        "C++ is LEADS_ONLY for the engine: a finding needs a local harness, not a model."
+      ],
+      "known_issues": [],
+      "focus": [
+        "client crypto",
+        "file integrity",
+        "chunk MAC verification",
+        "share-key handling",
+        "parsers reachable from server responses and share links"
+      ],
+      "value_class": "high",
+      "notes": "Policy read in full 2026-12-31 from mega.io/bug-bounty (the /security URL is marketing). Rewards up to EUR 10,000; severity 1-6; 90-day disclosure; special scenarios invite a compromised CDN node, storage node or API cluster. Source under review: meganz/sdk at commit c9b4bb1 (2026-12-28, v10.24.0), read-only clone at /tmp/mega-sdk. No live testing.",
+      "submission_permitted": false
+    },
+    {
+      "group": "C",
+      "program_status": "ACTIVE",
+      "platforms": [
+        "email",
+        "github"
+      ],
+      "policy_urls": [
+        {
+          "url": "https://github.com/Makomest/PrivaMesh/blob/main/SECURITY.md",
+          "kind": "program",
+          "official": true,
+          "note": "read 2026-12-31: scope, rewards, reporting"
+        },
+        {
+          "url": "https://privamesh.org/bug-bounty",
+          "kind": "program",
+          "official": true,
+          "note": "reachable 2026-12-31"
+        },
+        {
+          "url": "https://privamesh.org/limitations",
+          "kind": "scope",
+          "official": true,
+          "note": "documented exclusions - read 2026-12-31"
+        },
+        {
+          "url": "https://privamesh.org/architecture",
+          "kind": "scope",
+          "official": true,
+          "note": "fee-worker description; reachable 2026-12-31"
+        }
+      ],
+      "repos": [
+        {
+          "repo": "Makomest/PrivaMesh",
+          "role": "iOS client (Swift), on-chain protocol, relay/ Cloudflare fee worker (TS)",
+          "provenance": "https://github.com/Makomest/PrivaMesh commit afb5ef9 (2026-12-31)"
+        }
+      ],
+      "contracts": [],
+      "restrictions": [
+        "Source-level and local reproductions only; the program asks that production not be tested.",
+        "Swift has no engine model (LEADS_ONLY); the relay is TypeScript and is executable.",
+        "Known limitations are explicitly not eligible - see known_issues."
+      ],
+      "known_issues": [
+        {
+          "id": "PM-KI-ciphertext",
+          "status": "EXCLUDED",
+          "do_not_report": true,
+          "monitor": true,
+          "summary": "Ciphertext written to a public chain is permanent",
+          "keywords": [
+            "ciphertext",
+            "permanent"
+          ],
+          "evidence": "https://privamesh.org/limitations"
+        },
+        {
+          "id": "PM-KI-timing",
+          "status": "EXCLUDED",
+          "do_not_report": true,
+          "monitor": true,
+          "summary": "Transaction timing is visible unless cover traffic is enabled; it is off by default",
+          "keywords": [
+            "timing",
+            "cover traffic",
+            "correlation"
+          ],
+          "evidence": "https://privamesh.org/limitations"
+        },
+        {
+          "id": "PM-KI-padding",
+          "status": "EXCLUDED",
+          "do_not_report": true,
+          "monitor": true,
+          "summary": "Padding reveals which size bucket a message fell into",
+          "keywords": [
+            "padding",
+            "bucket"
+          ],
+          "evidence": "https://privamesh.org/limitations"
+        },
+        {
+          "id": "PM-KI-rpc-ip",
+          "status": "EXCLUDED",
+          "do_not_report": true,
+          "monitor": true,
+          "summary": "The RPC provider sees the user's IP address",
+          "keywords": [
+            "rpc",
+            "ip address"
+          ],
+          "evidence": "https://privamesh.org/limitations"
+        },
+        {
+          "id": "PM-KI-history",
+          "status": "EXCLUDED",
+          "do_not_report": true,
+          "monitor": true,
+          "summary": "Message history cannot be recovered after a reinstall",
+          "keywords": [
+            "history",
+            "reinstall"
+          ],
+          "evidence": "https://privamesh.org/limitations"
+        },
+        {
+          "id": "PM-KI-no-identity-verify",
+          "status": "EXCLUDED",
+          "do_not_report": true,
+          "monitor": true,
+          "summary": "Nothing checks whether an added account is the intended person; an attacker may persuade a user to add their account. This covers the invite-link/unsigned-card asymmetry (finding PRIVAMESH-2026-12-31-01, OUT_OF_SCOPE).",
+          "keywords": [
+            "impersonation",
+            "add contact",
+            "identity"
+          ],
+          "evidence": "https://privamesh.org/limitations"
+        },
+        {
+          "id": "PM-KI-phrase-history",
+          "status": "PREVIOUSLY_REPORTED",
+          "do_not_report": true,
+          "monitor": true,
+          "summary": "A stolen recovery phrase opens every message sent before the first reply (reported externally August 2026)",
+          "keywords": [
+            "recovery phrase",
+            "ratchet"
+          ],
+          "evidence": "https://privamesh.org/limitations"
+        },
+        {
+          "id": "PM-KI-opener-link",
+          "status": "PREVIOUSLY_REPORTED",
+          "do_not_report": true,
+          "monitor": true,
+          "summary": "The session-opening message ties the sender to the recipient from public chain data (reported externally August 2026)",
+          "keywords": [
+            "opener",
+            "session init",
+            "linkability"
+          ],
+          "evidence": "https://privamesh.org/limitations"
+        },
+        {
+          "id": "PM-KI-pq-handshake",
+          "status": "EXCLUDED",
+          "do_not_report": true,
+          "monitor": true,
+          "summary": "No released build has completed a post-quantum handshake (the Irys upload fails); classical X3DH only",
+          "keywords": [
+            "ml-kem",
+            "x-wing",
+            "irys"
+          ],
+          "evidence": "https://privamesh.org/limitations"
+        }
+      ],
+      "focus": [
+        "iOS client",
+        "X3DH/Double Ratchet",
+        "stealth addresses",
+        "blind-token fee worker",
+        "discovery registry"
+      ],
+      "value_class": "medium",
+      "notes": "Read 2026-12-31. Independent audit not completed by the vendor. Rewards: Critical $500, High $200, Medium $75, Low $25 (SECURITY.md). Duplicates are decided by email timestamp. The relay's own test suite already regresses the previously reported issues (treasury fee drain, compute-price, nonce respelling, quota-key sharing, spent-token and pack-credit retention, Apple cert pinning) - do not re-report those.",
+      "slug": "privamesh",
+      "name": "PrivaMesh"
+    },
+    {
+      "group": "C",
+      "program_status": "UNVERIFIED",
+      "platforms": [
+        "email",
+        "hackerone"
+      ],
+      "policy_urls": [
+        {
+          "url": "https://x.ai/security",
+          "kind": "security-policy",
+          "official": true,
+          "note": "reachable 2026-12-31"
+        },
+        {
+          "url": "https://hackerone.com/x",
+          "kind": "program",
+          "official": true,
+          "note": "reachable 2026-12-31"
+        }
+      ],
+      "repos": [],
+      "contracts": [],
+      "restrictions": [
+        "Model/API scope: prompt-injection and model-behaviour work needs explicit authorisation and is not a local model run."
+      ],
+      "known_issues": [],
+      "focus": [],
+      "value_class": "high",
+      "notes": "Operator-supplied 2026-12-31 list entry. Page reachability checked only (HTTP 200); the policy text was NOT read, so the status stays UNVERIFIED rather than ACTIVE. No live testing, no submission. Submit vulnerabilities@x.ai or via HackerOne (hackerone.com/x). Payouts not publicly tiered.",
+      "slug": "xai",
+      "name": "xAI / Grok"
+    },
+    {
+      "group": "C",
+      "program_status": "UNVERIFIED",
+      "platforms": [
+        "email"
+      ],
+      "policy_urls": [
+        {
+          "url": "https://www.cypherock.com",
+          "kind": "program",
+          "official": true,
+          "note": "site reachable 2026-12-31"
+        }
+      ],
+      "repos": [],
+      "contracts": [],
+      "restrictions": [
+        "Hardware wallet (X1 device + card): physical-device research is out of reach here; firmware source availability not verified."
+      ],
+      "known_issues": [],
+      "focus": [],
+      "value_class": "medium",
+      "notes": "Operator-supplied 2026-12-31 list entry. Page reachability checked only (HTTP 200); the policy text was NOT read, so the status stays UNVERIFIED rather than ACTIVE. No live testing, no submission. Submit bounty@cypherock.com, email only. Scope per the operator list: X1 wallet and X1 card. PASS 2026-12-31: read x1_wallet_firmware (C). Found unbounded TLV lengths in common/Firewall/sec_flash.c deserialize_sec_fs* (memcpy with data-supplied size into key_id[4]/pairing_key[64]); needs write access to the firewall flash region, so low and defence-in-depth. Recorded as CYPHEROCK-2026-12-31-01 (UNCONFIRMED, low). Card pubkey path uses upstream length-checked base58 decode, clean.",
+      "slug": "cypherock",
+      "name": "Cypherock"
+    },
+    {
+      "group": "C",
+      "program_status": "UNVERIFIED",
+      "platforms": [
+        "email"
+      ],
+      "policy_urls": [
+        {
+          "url": "https://ethermail.io",
+          "kind": "program",
+          "official": true,
+          "note": "site reachable 2026-12-31"
+        }
+      ],
+      "repos": [],
+      "contracts": [],
+      "restrictions": [
+        "Web/service target; live testing needs an AuthorizationRecord."
+      ],
+      "known_issues": [],
+      "focus": [],
+      "value_class": "medium",
+      "notes": "Operator-supplied 2026-12-31 list entry. Page reachability checked only (HTTP 200); the policy text was NOT read, so the status stays UNVERIFIED rather than ACTIVE. No live testing, no submission. Submit bug-bounty@ethersuite.io. Discretionary rewards by severity.",
+      "slug": "ethermail",
+      "name": "EtherMail"
     }
   ]
 }
