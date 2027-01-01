@@ -647,3 +647,87 @@ def test_an_isolated_venv_never_shadows_the_host_interpreter(tmp_path) -> None:
             assert not (root / name).exists(), name
     finally:
         ensure.BIN_ROOT = original
+
+
+# --------------------------------------------------------------------------- #
+# A pip engine's build failure must be named and repaired, and must not take the
+# rest of the bootstrap down with it.
+#
+# Measured on the execution machine (2027-01-01): `engines bootstrap --engine
+# wake` exited 1 with *nothing on stdout*, because `_pip_install` raised
+# `CalledProcessError` (which `_attempt` did not catch) and pip's message was on
+# stderr. The cause was a missing `Python.h`, while gcc, make and rustc were all
+# present.
+# --------------------------------------------------------------------------- #
+
+def test_a_pip_engine_names_the_build_failure_instead_of_a_traceback(monkeypatch, tmp_path):
+    from blackheart.engines import toolchain as engines_toolchain
+
+    venv = tmp_path / "venv"
+    (venv / "bin").mkdir(parents=True)
+    (venv / "bin" / "python").write_text("")
+
+    class _Done:
+        def __init__(self, code, out="", err=""):
+            self.returncode, self.stdout, self.stderr = code, out, err
+
+    def fake_run(command, **kwargs):
+        if "--upgrade" in command:
+            return _Done(0)
+        return _Done(1, "", "ERROR: no matching distribution found for eth-wake")
+
+    monkeypatch.setattr(engines_toolchain.subprocess, "run", fake_run)
+    with pytest.raises(RuntimeError) as exc:
+        engines_toolchain._pip_install(venv, ["eth-wake==4.22.2"])
+    message = str(exc.value)
+    assert "eth-wake==4.22.2" in message, message
+    assert "no matching distribution found" in message, "pip's own words must survive"
+
+
+def test_a_pip_engine_that_needs_the_python_headers_installs_them_and_retries(
+        monkeypatch, tmp_path):
+    from blackheart.engines import toolchain as engines_toolchain
+    from blackheart.toolchain import ensure as ensure_module
+
+    venv = tmp_path / "venv"
+    (venv / "bin").mkdir(parents=True)
+    (venv / "bin" / "python").write_text("")
+    state = {"headers": False, "installs": 0}
+
+    class _Done:
+        def __init__(self, code, out="", err=""):
+            self.returncode, self.stdout, self.stderr = code, out, err
+
+    def fake_run(command, **kwargs):
+        if "--upgrade" in command:
+            return _Done(0)
+        state["installs"] += 1
+        if not state["headers"]:
+            return _Done(1, "", "fatal error: Python.h: No such file or directory")
+        return _Done(0, "Successfully installed eth-wake")
+
+    def fake_headers(run=None, attempts=None):
+        state["headers"] = True
+        return 0, "Setting up python3.13-dev"
+
+    monkeypatch.setattr(engines_toolchain.subprocess, "run", fake_run)
+    monkeypatch.setattr(ensure_module, "install_python_headers", fake_headers)
+
+    engines_toolchain._pip_install(venv, ["eth-wake==4.22.2"])
+    assert state["headers"] is True
+    assert state["installs"] == 2, "the same command is retried once"
+
+
+def test_one_engines_failed_install_does_not_abort_the_bootstrap():
+    """`_attempt` promises a failure is recorded beside the engines that installed."""
+    import subprocess
+
+    said: list[str] = []
+
+    def boom():
+        raise subprocess.CalledProcessError(1, ["pip", "install"])
+
+    from blackheart.engines.toolchain import _attempt
+
+    _attempt(said.append, "wake", boom)          # must not raise
+    assert said and "wake" in said[0] and "install failed" in said[0], said

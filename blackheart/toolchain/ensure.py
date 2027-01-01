@@ -34,6 +34,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import time
 from pathlib import Path
 from typing import Any, Callable, Iterable, Optional
@@ -207,6 +208,67 @@ RUNTIME_REQUIREMENTS: dict[str, tuple[str, str]] = {
     "go": ("go", "golang-go"),
     "cargo": ("cargo", "cargo"),
 }
+
+#: The installer's own words for "this interpreter has no C headers". A source
+#: build needs ``Python.h``, and a stock image ships the runtime without the
+#: development package, so every sdist carrying a C extension fails this way --
+#: measured on the execution machine: ``eth-wake``'s ``abch_tree_sitter`` and
+#: ``mythril``'s ``pyethash``/``ckzg`` all died on the same missing header while
+#: ``gcc``, ``make`` and ``rustc`` were present.
+PYTHON_HEADER_ERRORS: tuple[str, ...] = (
+    "Python.h: No such file or directory",
+    "fatal error: Python.h",
+    "cannot open include file: 'Python.h'",
+)
+
+
+def missing_python_headers(detail: str) -> bool:
+    """Whether an installer failed because the interpreter has no C headers."""
+    return any(marker in detail for marker in PYTHON_HEADER_ERRORS)
+
+
+def python_dev_packages(version_info: Any = None) -> tuple[str, ...]:
+    """The apt packages that provide ``Python.h``, most exact first.
+
+    The versioned package is what actually carries the headers on Debian and
+    Ubuntu; ``python3-dev`` is the metapackage, kept as the fallback for a distro
+    that names only the general one.
+    """
+    info = version_info or sys.version_info
+    return (f"python3.{info[1]}-dev", "python3-dev")
+
+
+def install_python_headers(
+    run: Optional[Callable[[list[str]], tuple[int, str]]] = None,
+    attempts: Optional[list] = None,
+) -> tuple[int, str]:
+    """Install the interpreter's C headers, which a source build needs.
+
+    The caller decides *when* to call this: only when the installer's own message
+    named the missing header, so a host that installs from wheels never runs an
+    apt command. The package is installed with the same privilege rule the apt
+    recipes use, and a stale index is refreshed once (a fresh host has no index,
+    so the package looks absent rather than the install failing).
+    """
+    run = run or _run
+    attempts = attempts if attempts is not None else []
+    prefix = [] if os.geteuid() == 0 else ["sudo", "-n"]
+    last: tuple[int, str] = (1, "no python development package tried")
+    for package in python_dev_packages():
+        command = [*prefix, "apt-get", "install", "-y", package]
+        code, detail = run(command)
+        attempts.append({"command": f"apt-get install -y {package}", "exit": code,
+                         "detail": detail})
+        if code != 0 and "Unable to locate package" in detail:
+            run([*prefix, "apt-get", "update"])
+            code, detail = run(command)
+            attempts.append({"command": f"apt-get install -y {package}", "exit": code,
+                             "detail": detail})
+        last = (code, detail)
+        if code == 0:
+            return code, detail
+    return last
+
 
 _OFF = {"0", "off", "no", "false", "disabled"}
 
@@ -387,13 +449,47 @@ def _pinned(tool: str) -> str:
 _NEVER_LINKED_PREFIXES = ("python", "pip", "activate", "wheel")
 
 
+def registered_tool_names() -> set:
+    """Every name the registry declares, so a dependency cannot claim one.
+
+    A tool's venv carries its *dependencies'* console scripts too, and linking
+    them all let a dependency shadow a registered tool: semgrep's venv installs
+    the Python ``httpx`` HTTP library, whose ``httpx`` script was linked into
+    ``~/.blackheart/bin`` ahead of the ProjectDiscovery ``httpx`` the web layer
+    needs. ``tools verify`` then reported the HTTP client's usage line as the
+    version and its functional probe failed with "No such option '-e'" -- a
+    working tool read as unverified because the wrong binary answered.
+    """
+    names: set = set()
+    try:
+        from ..tools import (DEFAULT_TOOLCHAIN, ISOLATED_TOOLS, LANGUAGE_TOOLCHAIN,
+                             LIVE_TOOLCHAIN, RUST_TOOLCHAIN)
+
+        for spec in (*DEFAULT_TOOLCHAIN, *LIVE_TOOLCHAIN, *RUST_TOOLCHAIN,
+                     *LANGUAGE_TOOLCHAIN, *ISOLATED_TOOLS):
+            names.add(str(spec.name).casefold())
+    except Exception:  # noqa: BLE001 -- the registry is optional here
+        pass
+    names.update(name.casefold() for name in _engine_names())
+    return names
+
+
 def _link_binaries(directory: Path) -> None:
-    """Make every executable in ``directory`` resolvable through ``BIN_ROOT``."""
+    """Make every executable in ``directory`` resolvable through ``BIN_ROOT``.
+
+    A venv may only claim the registry name it *is*: a script named after another
+    registered tool is a dependency, and linking it shadows that tool.
+    """
     if not directory.is_dir():
         return
     BIN_ROOT.mkdir(parents=True, exist_ok=True)
+    registered = registered_tool_names()
+    owned = {tool for tool in registered
+             if venv_path(tool) == directory.parent}
     for entry in directory.iterdir():
         if entry.name.casefold().startswith(_NEVER_LINKED_PREFIXES):
+            continue
+        if entry.name.casefold() in registered and entry.name.casefold() not in owned:
             continue
         if not entry.is_file() or not os.access(entry, os.X_OK):
             continue
@@ -464,8 +560,6 @@ def _command_for(tool: str) -> tuple[Optional[list[str]], str]:
         return None, (f"only an official remote installer provides {lowered}; set "
                       "BLACKHEART_ALLOW_REMOTE_INSTALLER=1 to allow it")
     if tool in _engine_names() or tool in {"solc", "foundry", "forge", "cast", "anvil"}:
-        import sys
-
         # ``bootstrap`` selects with ``--engine`` and knows engine/toolchain names
         # (``forge``, ``solc``), not the bundle name ``foundry`` the registry uses.
         # Passing ``--only`` made every pinned-engine install die in argparse and
@@ -530,8 +624,6 @@ def _command_for(tool: str) -> tuple[Optional[list[str]], str]:
         return (["sudo", "-n", "apt-get", "install", "-y", package],
                 f"sudo -n apt-get install -y {package}")
     if spec.kind in {"engines", "solc"}:
-        import sys
-
         return ([sys.executable, "-m", "blackheart", "engines", "bootstrap"],
                 "engines bootstrap (pinned)")
     if spec.kind == "install.sh":
@@ -594,7 +686,6 @@ def _install(tool: str, *, runner: Optional[Callable[[list[str]], tuple[int, str
         venv = venv_path(lowered)
         python = venv / "bin" / "python"
         if not python.is_file():
-            import sys
 
             VENV_ROOT.mkdir(parents=True, exist_ok=True)
             code, detail = (runner or _run)([sys.executable, "-m", "venv", str(venv)])
@@ -628,6 +719,20 @@ def _install(tool: str, *, runner: Optional[Callable[[list[str]], tuple[int, str
 
     code, detail = run(command)
     attempts.append({"command": " ".join(command), "exit": code, "detail": detail})
+    if code != 0 and missing_python_headers(detail):
+        # The installer names the cause itself: a source build needs the
+        # interpreter's own C headers, and a stock image ships the runtime
+        # without them. Install exactly what the message named and retry the
+        # SAME command -- a different recipe would be a guess, and the headers
+        # are a host prerequisite rather than a change of plan.
+        header_code, header_detail = install_python_headers(run, attempts)
+        if header_code == 0:
+            code, detail = run(command)
+            attempts.append({"command": " ".join(command), "exit": code,
+                             "detail": detail})
+        else:
+            detail = (f"{detail}\n[could not install the Python headers: "
+                      f"{header_detail.strip()[:300]}]")
     if code != 0 and "cargo" in command:
         # Cargo names the newest release its own compiler supports when the pin
         # needs a newer rustc ("cargo-audit 0.22.1 supports rustc 1.85"). That is

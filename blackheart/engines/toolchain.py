@@ -325,11 +325,35 @@ def _ensure_venv(name: str, python: str) -> Path:
 
 
 def _pip_install(venv: Path, packages: list[str]) -> None:
-    """Install pinned packages into a venv, without touching the system one."""
+    """Install pinned packages into a venv, without touching the system one.
+
+    A source build needs the interpreter's own C headers, and a stock image ships
+    the runtime without them: ``eth-wake``'s ``abch_tree_sitter`` and
+    ``mythril``'s ``pyethash`` both died on a missing ``Python.h`` while ``gcc``,
+    ``make`` and ``rustc`` were present. The failure is *named* rather than left
+    as a traceback, the headers are installed when the message asks for them, and
+    the same command is retried once.
+    """
+    from ..toolchain.ensure import install_python_headers, missing_python_headers
+
     python = str(venv / "bin" / "python")
     subprocess.run([python, "-m", "pip", "install", "--upgrade", "pip", "--quiet"],
-                   check=True)
-    subprocess.run([python, "-m", "pip", "install", "--quiet", *packages], check=True)
+                   check=True, capture_output=True, text=True)
+    command = [python, "-m", "pip", "install", "--quiet", *packages]
+    out = subprocess.run(command, capture_output=True, text=True)
+    if out.returncode != 0 and missing_python_headers(out.stderr + out.stdout):
+        code, detail = install_python_headers()
+        if code == 0:
+            out = subprocess.run(command, capture_output=True, text=True)
+        else:
+            raise RuntimeError(
+                f"pip install {' '.join(packages)} needs the Python headers and they "
+                f"could not be installed: {detail.strip()[:300]}")
+    if out.returncode != 0:
+        tail = (out.stderr or out.stdout or "").strip().splitlines()[-6:]
+        raise RuntimeError(
+            f"pip install {' '.join(packages)} failed (exit {out.returncode}): "
+            + " | ".join(line.strip() for line in tail))
 
 
 def release_url(spec: dict[str, Any]) -> str:
@@ -516,7 +540,13 @@ def _attempt(say: Callable[[str], None], name: str, install: Callable[[], object
     """
     try:
         install()
-    except (RuntimeError, OSError, urllib.error.URLError) as exc:
+    except (RuntimeError, OSError, subprocess.SubprocessError,
+            urllib.error.URLError) as exc:
+        # ``SubprocessError`` is named explicitly: a pip install that exited
+        # non-zero raised ``CalledProcessError``, which none of the other arms
+        # caught -- so one engine's build failure aborted the whole bootstrap
+        # (and its message went to stderr, leaving the caller an empty tail)
+        # instead of being recorded beside the engines that did install.
         say(f"{name}: install failed ({exc})")
 
 

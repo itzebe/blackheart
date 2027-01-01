@@ -6220,6 +6220,31 @@ def cmd_mcp(args: argparse.Namespace) -> int:
     return 0 if result.status == "PASS" else (2 if result.status == "BLOCKED" else 1)
 
 
+def cmd_resume(args: argparse.Namespace) -> int:
+    """Say what an unattended session should start, from the state on disk.
+
+    The execution machine is woken first -- the cloud layer's own pre-task
+    barrier -- so a session never starts work on a cold box, and the machine's
+    status travels with the plan instead of being assumed. Exit 0 when there is
+    work to start and 1 when there is none, so an unattended caller can act on
+    the answer without parsing the text.
+    """
+    from .resume import resume_plan, wake_machine
+
+    status = "" if getattr(args, "no_wake", False) else wake_machine()
+    plan = resume_plan(limit=args.limit)
+    if getattr(args, "json", False):
+        payload = plan.to_dict()
+        if status:
+            payload["machine"] = status
+        print(json.dumps(payload, indent=2))
+        return 0 if plan.start else 1
+    if status:
+        print(status)
+    print(plan.render())
+    return 0 if plan.start else 1
+
+
 def cmd_reachability(args: argparse.Namespace) -> int:
     """Triage a tree's flagged code by remote reachability (the universal vocabulary)."""
     from collections import Counter
@@ -12989,7 +13014,10 @@ def cmd_benchmark(args: argparse.Namespace) -> int:
                 print(f"{case.id:<28} FAILED {type(exc).__name__}: {exc}", file=sys.stderr)
         return 1 if failures else 0
 
-    scorecard = run_all(cases, root, progress=not args.json)
+    # A long case can be killed by the host, so the run narrates itself even
+    # when its result is machine-readable: stdout stays pure JSON.
+    scorecard = run_all(cases, root, progress=True,
+                        stream=sys.stderr if args.json else None)
     regressions = []
     if getattr(args, "baseline", ""):
         try:
@@ -17896,6 +17924,15 @@ def build_parser() -> argparse.ArgumentParser:
                      help="force the language: go/rust/java/csharp/php/vyper/solidity")
     rch.add_argument("--json", action="store_true")
     rch.set_defaults(func=cmd_reachability)
+
+    res = sub.add_parser(
+        "resume",
+        help="what an unattended session should start, from the state on disk")
+    res.add_argument("--json", action="store_true")
+    res.add_argument("--limit", type=int, default=5, help="how many targets to offer")
+    res.add_argument("--no-wake", action="store_true",
+                     help="do not wake the execution machine first")
+    res.set_defaults(func=cmd_resume)
 
     mcp = sub.add_parser(
         "mcp", help="read-only MCP server study (authorization-gated)")

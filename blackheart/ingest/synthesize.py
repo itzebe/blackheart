@@ -6800,7 +6800,32 @@ def _cond_call_key(cond_text: str) -> str:
     return "__callcond_" + re.sub(r"[^A-Za-z0-9_]", "_", cond_text.strip())
 
 
-def _return_expressions(body: str) -> tuple[tuple[tuple, ...], str]:
+def _fold_return_condition(condition: tuple,
+                           opaques: Optional[dict[str, tuple]]) -> tuple:
+    """A return condition that needs an external call becomes a bounded input.
+
+    ``if (amount <= comp.balanceOf(this)) return 0; return amount;`` folds to a
+    ternary whose *value* is computable and whose *condition* is not. Refusing
+    the whole return made the caller a gap for a reason unrelated to its own
+    code (Compound's ``grantCompInternal``, and every ``*Internal`` helper
+    written that way). The call's outcome becomes a declared input, so both
+    returns are explored -- a bounded over-approximation, recorded in the
+    report, never an invented value.
+    """
+    if opaques is None or not _mentions_external_call(condition):
+        return condition
+    return _opaque_condition(condition, opaques)
+
+
+def _mentions_external_call(node: Any) -> bool:
+    return any(isinstance(item, tuple) and item[:1] == ("mcall",)
+               for item in _walk_nodes(node))
+
+
+def _return_expressions(
+        body: str,
+        opaques: Optional[dict[str, tuple]] = None,
+) -> tuple[tuple[tuple, ...], str]:
     """Read a function's return paths into one conditional expression per value.
 
     A view function such as ``convertToShares`` commonly has a local and two
@@ -6906,7 +6931,8 @@ def _return_expressions(body: str) -> tuple[tuple[tuple, ...], str]:
         expr = ("num", 0)
         for condition, values in reversed(returns):
             expr = (values[index] if condition is None
-                    else ("ternary", condition, values[index], expr))
+                    else ("ternary", _fold_return_condition(condition, opaques),
+                          values[index], expr))
         exprs.append(expr)
     return tuple(exprs), "conditional return"
 
@@ -7276,7 +7302,7 @@ def interpret(func: FunctionSurface, owner_var: str,
             if alias_root.startswith("__ns_"):
                 return_body = re.sub(_alias_pattern(alias_name), alias_root,
                                      return_body)
-    return_exprs, return_text = _return_expressions(return_body)
+    return_exprs, return_text = _return_expressions(return_body, opaques)
     if not return_exprs and assembly_return is not None:
         return_exprs, return_text = assembly_return, assembly_note
     if not return_exprs and func.returns:
@@ -13040,6 +13066,16 @@ def _lift_condition_opaques(models: tuple[OpModel, ...]) -> None:
                     names.extend(_condition_calls(condition))
                 if isinstance(item, _Call) and item.receiver == "":
                     names.append(item.op)
+                # A helper called in an *expression* (``x = helper(y)``) hands
+                # its fork input to this operation too; without it the inlined
+                # return has no supplied value and the path aborts.
+                for piece in (getattr(item, "value", None),
+                              getattr(item, "args", None),
+                              getattr(item, "index", None),
+                              getattr(item, "index2", None),
+                              getattr(item, "index3", None)):
+                    if piece is not None:
+                        names.extend(_condition_calls(piece))
                 for name in names:
                     helper = by_name.get(name)
                     if helper is None or helper is model:

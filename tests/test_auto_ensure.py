@@ -563,3 +563,150 @@ def test_a_crate_with_no_pinned_fallback_reports_the_failure_verbatim(
     report = _ensure._install("cargo-deny", runner=runner, resolver=lambda _n: None)
     assert report["installed"] is False
     assert "requires rustc" in report["reason"] or "not supported" in report["reason"]
+
+
+# --------------------------------------------------------------------------- #
+# The interpreter's own C headers: a source build needs them, a stock image
+# ships the runtime without them.
+#
+# Measured on the execution machine (2027-01-01): `engines bootstrap --engine
+# wake` and `tools install myth` both failed while gcc 14.2, make and rustc 1.99
+# were present, because `/usr/include/python3.13/Python.h` did not exist. The
+# installer named the cause itself; the repair installs exactly that and retries
+# the same command.
+# --------------------------------------------------------------------------- #
+
+_HEADER_ERROR = (
+    "      tree_sitter/binding.c:2:10: fatal error: Python.h: No such file or "
+    "directory\n      compilation terminated.\n"
+    "  ERROR: Failed building wheel for abch_tree_sitter"
+)
+
+
+def test_a_source_build_that_names_the_missing_python_header_installs_it_and_retries():
+    """The installer's own words are the trigger: no header, no guess."""
+    calls = []
+    seen = {"headers": False}
+
+    def runner(command):
+        calls.append(command)
+        if "venv" in command:
+            return 0, "created"
+        if "apt-get" in command:
+            seen["headers"] = True
+            return 0, "Setting up python3.13-dev"
+        if not seen["headers"]:
+            return 1, _HEADER_ERROR
+        return 0, "Successfully installed mythril"
+
+    report = _ensure.ensure_tool(
+        "myth", install=True, runner=runner,
+        resolver=lambda name: "/x/myth" if seen["headers"] else None)
+
+    assert report["present"], report["reason"]
+    apt = [c for c in calls if "apt-get" in " ".join(c)]
+    assert apt, "the headers must be installed before the retry"
+    # The versioned dev package is derived from the running interpreter, so the
+    # assertion must be too: CI runs a different Python than the machine the
+    # header gap was measured on.
+    expected = f"python3.{sys.version_info.minor}-dev"
+    assert any(expected in c or "python3-dev" in c for c in apt), (expected, apt)
+    pip_calls = [c for c in calls if "pip" in " ".join(c) and "install" in " ".join(c)]
+    assert len(pip_calls) == 2, "the same command is retried once, not replaced"
+
+
+def test_headers_that_cannot_be_installed_are_named_in_the_reason():
+    def runner(command):
+        if "venv" in command:
+            return 0, "created"
+        if "apt-get" in command:
+            return 100, "E: Unable to locate package python3.13-dev"
+        return 1, _HEADER_ERROR
+
+    report = _ensure.ensure_tool("myth", install=True, runner=runner,
+                                 resolver=lambda name: None)
+    assert not report["present"]
+    assert "Python.h" in report["reason"]
+    assert "could not install the Python headers" in report["reason"]
+
+
+def test_a_failure_that_does_not_name_the_header_installs_no_apt_package():
+    """The repair must not fire on an ordinary install failure."""
+    calls = []
+
+    def runner(command):
+        calls.append(command)
+        if "venv" in command:
+            return 0, "created"
+        return 1, "ERROR: no matching distribution found for mythril==0.24.8"
+
+    _ensure.ensure_tool("myth", install=True, runner=runner,
+                        resolver=lambda name: None)
+    assert not [c for c in calls if "apt-get" in " ".join(c)]
+
+
+def test_the_dev_package_is_versioned_first_and_the_metapackage_is_the_fallback():
+    assert _ensure.python_dev_packages((3, 13, 5)) == ("python3.13-dev", "python3-dev")
+
+
+def test_an_apt_index_that_has_no_package_is_refreshed_once():
+    """A fresh host has no index, so the package looks absent rather than failing."""
+    calls = []
+
+    def runner(command):
+        calls.append(command)
+        if command[-1] == "update":
+            return 0, "index refreshed"
+        if len([c for c in calls if "install" in c]) == 1:
+            return 100, "E: Unable to locate package python3.13-dev"
+        return 0, "Setting up python3.13-dev"
+
+    code, _detail = _ensure.install_python_headers(run=runner, attempts=[])
+    assert code == 0
+    assert any(c[-1] == "update" for c in calls), "the index is refreshed once"
+
+
+def test_a_dependency_script_never_shadows_a_registered_tool(monkeypatch, tmp_path):
+    """A venv may only claim the registry name it *is*.
+
+    Measured on the execution machine: `~/.blackheart/bin/httpx` was a symlink
+    into `venvs/semgrep/bin` -- the Python `httpx` HTTP library, a semgrep
+    dependency -- so `tools verify` reported the HTTP client's usage line as the
+    ProjectDiscovery tool's version and its functional probe failed with "No such
+    option '-e'". A shadowed tool also never gets installed, because it looks
+    present.
+    """
+    venvs = tmp_path / "venvs"
+    semgrep_bin = venvs / "semgrep" / "bin"
+    semgrep_bin.mkdir(parents=True)
+    for name in ("semgrep", "httpx", "flask"):
+        script = semgrep_bin / name
+        script.write_text("#!/bin/sh\n")
+        script.chmod(0o755)
+    bin_root = tmp_path / "bin"
+
+    monkeypatch.setattr(_ensure, "BIN_ROOT", bin_root)
+    monkeypatch.setattr(_ensure, "venv_path",
+                        lambda tool: venvs / {"semgrep": "semgrep"}.get(tool, tool))
+    _ensure._link_binaries(semgrep_bin)
+
+    linked = {p.name for p in bin_root.iterdir()}
+    assert "semgrep" in linked, "a venv still links its own tool"
+    assert "flask" in linked, "an unregistered dependency script is still linked"
+    assert "httpx" not in linked, "a registered tool's name must not be claimed"
+
+
+def test_a_venvs_own_tool_is_still_linked(monkeypatch, tmp_path):
+    venvs = tmp_path / "venvs"
+    wake_bin = venvs / "wake" / "bin"
+    wake_bin.mkdir(parents=True)
+    script = wake_bin / "wake"
+    script.write_text("#!/bin/sh\n")
+    script.chmod(0o755)
+    bin_root = tmp_path / "bin"
+
+    monkeypatch.setattr(_ensure, "BIN_ROOT", bin_root)
+    monkeypatch.setattr(_ensure, "venv_path",
+                        lambda tool: venvs / {"wake": "wake"}.get(tool, tool))
+    _ensure._link_binaries(wake_bin)
+    assert (bin_root / "wake").is_symlink()
