@@ -43,11 +43,15 @@ concurrency:
 
 jobs:
   rescue:
+    # Only the conclusion is filtered here. Measured: every `workflow_run`
+    # rescue was skipped, because a dispatched `ci` run carries no
+    # `head_branch` in the event payload -- so the branch filter silently
+    # dropped the failures the rescue exists for. Whether the failure belongs
+    # to the default branch is decided by `mergegate rescue`, which checks the
+    # failing run against the default branch's own history.
     if: >-
-      (github.event_name == 'workflow_run' &&
-       github.event.workflow_run.conclusion == 'failure' &&
-       github.event.workflow_run.head_branch == 'main') ||
-      github.event_name == 'workflow_dispatch'
+      github.event_name == 'workflow_dispatch' ||
+      github.event.workflow_run.conclusion == 'failure'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -77,6 +81,11 @@ jobs:
             exit 1
           }
           run_id="${{ github.event.inputs.run_id }}"
+          # A workflow_run supplies the run that failed; a manual dispatch may
+          # name one, and otherwise the gate reads the newest run on the branch.
+          if [ -z "$run_id" ]; then
+            run_id="${{ github.event.workflow_run.id }}"
+          fi
           if [ -n "$run_id" ]; then
             python -m blackheart mergegate rescue \
               --repo "$GITHUB_REPOSITORY" --run-id "$run_id" --apply

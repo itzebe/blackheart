@@ -62,6 +62,12 @@ VETO_LABEL = "no-automerge"
 CI_WORKFLOW = "ci"
 DEFAULT_BRANCH = "main"
 
+# How far back the rescue looks for the commit that broke the default branch.
+# A run concludes long after it started, so several changes can land behind the
+# one that reddened it; the window is generous because a shallow one escalates
+# on a breakage the walk could have attributed.
+MAX_ATTRIBUTION_DEPTH = 20
+
 # A change that carries one of these is never merged unattended: the evidence
 # gate and the bounty gate exist so that those calls are made by a person.
 FORBIDDEN_PATH = re.compile(
@@ -282,8 +288,20 @@ def rescue_decision(
     )
 
 
+def on_history(gh: "Gh", sha: str, head: str, *, depth: int = MAX_ATTRIBUTION_DEPTH) -> bool:
+    """Whether ``sha`` is the head of the default branch or one of its ancestors."""
+    walker: Optional[str] = head
+    for _ in range(depth):
+        if walker is None:
+            return False
+        if walker == sha:
+            return True
+        walker = gh.commit_parent(walker)
+    return False
+
+
 def attribute_failure(
-    gh: "Gh", sha: str, *, depth: int = 8
+    gh: "Gh", sha: str, *, depth: int = MAX_ATTRIBUTION_DEPTH
 ) -> "tuple[Optional[str], Optional[Run], Optional[str]]":
     """The newest commit on the branch whose own ci failed while its parent's was green.
 
@@ -315,9 +333,6 @@ def attribute_failure(
     # it is walked past rather than treated as a boundary.
     culprit = red[-1]
     return culprit, gh.newest_run(culprit), "success"
-
-
-MAX_ATTRIBUTION_DEPTH = 8
 
 
 def revert_branch_name(head_sha: str) -> str:
@@ -670,19 +685,17 @@ def rescue_main(
     run = gh.run_state(run_id) if run_id is not None else gh.newest_run(main_sha)
     if run is None:
         return Decision(REFUSE, "no ci run was found for the head of main")
+    if run.conclusion != "failure":
+        return Decision(NOOP, f"ci on main concluded {run.conclusion or 'unknown'}, not a failure")
     failing_sha = run.head_sha or main_sha
-
-    decision = rescue_decision(
-        head_sha=failing_sha,
-        main_sha=main_sha,
-        head_conclusion=run.conclusion,
-        parent_conclusion=None,
-        rerun_allowed=rerun_allowed,
-    )
-    if decision.action != RERUN:
-        return decision
+    if not on_history(gh, failing_sha, main_sha):
+        return Decision(
+            NOOP, f"the failing run {failing_sha[:8]} is not on the history of {base}"
+        )
+    if not rerun_allowed:
+        return Decision(RERUN, "re-running the failed jobs once before blaming the commit")
     if not apply:
-        return decision
+        return Decision(RERUN, "re-running the failed jobs once before blaming the commit")
 
     rerun = gh.rerun_failed(run.database_id)
     if not rerun.ok:

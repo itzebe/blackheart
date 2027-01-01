@@ -84,10 +84,26 @@ the only attribution a machine may act on, and it is the commit that is
 reverted. The rescue branch is cut from the head, not from the culprit, so its
 diff carries only the culprit's revert and not every commit after it.
 
-A history that is red all the way back past the attribution depth (8 commits)
-has no boundary, so nothing is reverted and the run escalates with that
-sentence: a machine that keeps reverting is a machine that can walk `main` back
-through a week of work.
+A commit with **no run at all** is not evidence of green, so it is walked past:
+every change the gate merged before it dispatched its own verifying run has no
+`ci` run for its merge commit, and on this repository the nearest recorded green
+sat nine commits back. The window is 20 commits for that reason -- a shallower
+one escalated on a breakage it could attribute perfectly well, measured. A
+history that is red all the way back past the window has no boundary, so nothing
+is reverted and the run escalates with that sentence: a machine that keeps
+reverting is a machine that can walk `main` back through a week of work.
+
+The failing run need not be the head's own: a run that is still finishing when
+another change lands belongs to an ancestor, and that is still `main`'s
+failure. `on_history` checks the failing run against the default branch's own
+history; a red *pull request* runs the rescue too, and the gate answers `NOOP`
+because that run is not on `main`.
+
+The workflow filters on the conclusion only, and the gate decides the rest.
+Measured: `rescue-main`'s branch filter (`workflow_run.head_branch == 'main'`)
+skipped **every** failure it existed for, because a dispatched `ci` run carries
+no `head_branch` in the event payload -- so the rescue never ran at all. An
+event filter is a guess about a payload; the gate is the thing that knows.
 
 ## Why a revert and not a repair
 

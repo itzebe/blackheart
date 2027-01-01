@@ -363,6 +363,56 @@ def test_a_history_that_is_red_all_the_way_back_escalates():
     assert not git.called("revert")
 
 
+def test_a_failure_on_another_branch_is_not_main_s_failure():
+    """A red pull request runs the rescue; the gate must not act on it."""
+    main_sha, pr_sha = "c" * 40, "9" * 40
+    transcript = Transcript([
+        ("repo view", Completed(0, json.dumps({"defaultBranchRef": {"name": "main"}}))),
+        ("git/ref/heads/main", Completed(0, json.dumps({"object": {"sha": main_sha}}))),
+        _commit(main_sha, "d" * 40),
+        ("run view", Completed(0, json.dumps({"databaseId": 9, "event": "pull_request",
+                                              "status": "completed", "conclusion": "failure",
+                                              "headSha": pr_sha}))),
+    ])
+    git = Transcript()
+    decision = mergegate.rescue_main(
+        Gh("o/r", transcript, sleep=lambda _s: None), git=Git(".", git), run_id=9)
+    assert decision.action == NOOP
+    assert "not on the history" in decision.reason
+    assert not git.called("revert")
+
+
+def test_attribution_reaches_a_green_run_further_back_than_the_first_window():
+    """Measured: the green boundary sat nine commits back and a shallow walk escalated.
+
+    `main` is red because of a commit near its head, but every change merged by
+    the gate since has no run of its own, so the nearest recorded green is well
+    behind them. A window of eight commits escalated on a breakage it could
+    attribute; the window is generous for that reason.
+    """
+    shas = [f"{index:040x}" for index in range(1, 13)]
+    head, culprit, good = shas[0], shas[8], shas[9]
+    responses = [
+        ("repo view", Completed(0, json.dumps({"defaultBranchRef": {"name": "main"}}))),
+        ("git/ref/heads/main", Completed(0, json.dumps({"object": {"sha": head}}))),
+        ("git/ref/heads/rescue/", Completed(1, "", "not found")),
+        ("run view", _rerun_views("failure")),
+        ("run rerun 9", Completed(0, "rerun")),
+        ("pr create", Completed(0, "https://github.com/o/r/pull/48")),
+    ]
+    for index, sha in enumerate(shas):
+        responses.append(_commit(sha, shas[index + 1] if index + 1 < len(shas) else "f" * 40))
+    for index, sha in enumerate(shas[:9]):
+        responses.append(_run_list(sha, "failure", 30 - index))
+    responses.append(_run_list(good, "success", 5))
+    git = Transcript()
+    decision = mergegate.rescue_main(
+        Gh("o/r", Transcript(responses), sleep=lambda _s: None), git=Git(".", git),
+        wait_minutes=1)
+    assert decision.action == REVERT
+    assert git.called("revert --no-edit " + culprit)
+
+
 def test_a_culprit_that_is_an_ancestor_is_reverted_rather_than_waved_through():
     decision = mergegate.rescue_decision(
         head_sha="f" * 40, main_sha="e" * 40, head_conclusion="failure",
