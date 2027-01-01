@@ -21,6 +21,34 @@ The API server is `https://api.instabox.sh`. The client speaks the same REST API
 the InstaBox CLI and SDKs use; the request/response shapes below were read from
 the official docs and **verified live** (see "Verified" below).
 
+## Where the pre-task barrier runs (decided)
+
+**Not every subcommand calls the barrier directly, and that is deliberate.**
+
+The barrier (`lifecycle.ensure_execution_environment_ready`) is a *per-dispatch*
+act: it discovers the machine, wakes or starts it, waits, and proves it answered
+with a real remote command. Running it inside every subcommand would wake a
+machine for a command that needs none (`doctor`, `coverage`, `ground`, `scan`,
+`version`, `cloud policy` stay local by policy), and would serialise every
+subcommand behind one machine start.
+
+The invariant that matters is the other one: **a subcommand may not run a tool
+locally when a gateway is configured.** That is enforced at the single execution
+seam, not at each command:
+
+| Layer | What it guarantees |
+| --- | --- |
+| `engines/external.py::_default_invoke` → `cloud.remote.run_command` | Every registered scanner and engine goes through one seam; with a gateway configured it routes to the box, and `BLACKHEART_EXECUTE_REMOTE=0` is the operator's only override |
+| `cloud.remote.run_remote` | Ships the tree (one archive, `upload_tree(tarball=True)`), runs the command there, and returns the host that answered, so no report can imply local execution |
+| `cloud.lifecycle` / `cloud session` / `CloudRunner.open` / every scheduler executor | The dispatch paths that do need a machine start run the barrier once, under a per-machine thread lock plus a cross-process `flock`, and re-verify a cached readiness record rather than trusting it |
+
+So the placement rule is: **the barrier belongs to a dispatch, the seam belongs
+to a tool call.** A subcommand that starts work on the machine (a session, a
+scheduled job, an engagement) calls the barrier; a subcommand that calls a tool
+calls the seam, which routes or refuses and never falls back to local. The
+refusal is tested (`test_a_refused_gateway_is_exit_255_and_never_retried_locally`),
+which is what makes "routing works" a check and not a claim.
+
 ## Security model
 
 | Requirement | How it is enforced |
