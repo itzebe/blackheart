@@ -125,6 +125,14 @@ def wake_machine(task_id: str = "resume", *, ensure_fn: Optional[Any] = None) ->
     """
     if ensure_fn is None:
         try:
+            from .cloud.ssh import probe_from_env
+
+            ssh = probe_from_env()
+        except Exception as exc:  # noqa: BLE001 - a refused gateway is a verdict
+            return f"machine: NOT READY ({exc})"
+        if ssh:
+            return f"machine: {ssh}"
+        try:
             from .cloud.lifecycle import ensure_execution_environment_ready as ensure_fn
         except Exception as exc:  # noqa: BLE001 - a missing layer is a status, not a crash
             return f"machine: unavailable ({exc})"

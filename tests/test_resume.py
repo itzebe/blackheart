@@ -74,3 +74,32 @@ def test_a_refused_machine_is_reported_not_assumed():
         raise RuntimeError("no credential")
 
     assert wake_machine(ensure_fn=refuses).startswith("machine: NOT READY")
+
+
+def test_the_ssh_gateway_is_probed_before_the_plan():
+    from blackheart.cloud.ssh import SSHTarget
+
+    seen = {}
+
+    def runner(argv):
+        seen["argv"] = argv
+        return "Linux\n4\n"
+
+    target = SSHTarget.parse("ibssh_token@ssh.instabox.sh:2222")
+    assert target.probe(runner=runner) == "instabox ssh ready (Linux 4 cores)"
+    assert "ibssh_token@ssh.instabox.sh" in seen["argv"]
+    assert str(target) == "ibssh_***@ssh.instabox.sh:2222", "the token is never printed"
+
+
+def test_a_gateway_that_does_not_answer_is_not_ready():
+    from blackheart.cloud.ssh import SSHUnavailable, SSHTarget
+
+    def runner(argv):
+        raise SSHUnavailable("Connection refused")
+
+    try:
+        SSHTarget.parse("ibssh_t@h:2222").probe(runner=runner)
+    except SSHUnavailable as exc:
+        assert "refused" in str(exc)
+    else:
+        raise AssertionError("an unanswered probe must not read as ready")
