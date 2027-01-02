@@ -199,3 +199,65 @@ file is resolved and its unguarded sibling is the single lead; a negated
 comparison that reverts counts as a guard and one that does not revert does not;
 an `initializer` is never an unguarded sibling; and a hand-rolled two-index role
 table is a guard.
+
+## Arithmetic asymmetry, in any language
+
+The authority-slot check above asks "does a writer of this slot carry a guard its
+sibling carries". The same question, asked of arithmetic, is the class a
+hypothesis-led review walks straight past: two routines compute the same
+subtraction, one establishes the ordering first and the other does not. The guard
+is not in the routine that lacks it, so no routine-local rule and no bug-class
+hunt reaches it -- which is why it is found by reading the twins side by side, or
+by this check.
+
+`blackheart/ingest/arith_asymmetry.py` reports a bare `-` or `/` beside a twin's
+real guard: an `if`, a ternary, `saturating_sub`/`checked_sub`, a `max`/`min`
+clamp, or an explicit zero check before a division. It reads through the shared
+function extractor, so Move, Rust, Python, Solidity, Vyper, Go and the rest are
+one reader, and `blackheart siblings` runs it on every tree regardless of stack.
+
+Two routines are compared on one of two bases, and the base is recorded on the
+finding as `basis`:
+
+- **`similar`** -- the bodies are near-clones. The shape is already evidence, so
+  the left-hand quantity agreeing is enough.
+- **`family`** -- the bodies diverged, but the routines belong to one operation
+  family in one container (`handle_repay` and `handle_liquidation` share a word).
+  A name is weaker evidence than a body, so it has to be paid for: *both*
+  operands must be the same quantity, not just the left-hand one.
+
+A quantity is the same when one identifier is the other's words plus more, which
+is what a second author or a refactor produces: `debt_amount` finds
+`total_debt_amount`. A single generic word is not an identity -- `amount` is
+contained in `debt_amount` and `debt` in `debt_to_burn`, and neither pair is the
+same quantity -- so a two-word strict subset is required. Each defect is reported
+once, against the closest twin, because a bare site pairs with every clone that
+guards it.
+
+Measured. On the Creek lending tree the check reports the defect a reviewer found
+by hand -- `handle_repay` at reserve.move line 108 subtracting `debt_interest`
+bare, where `handle_liquidation` at line 144 establishes
+`debt_amount > repay_interest_and_revenue` first -- and nothing else across 552
+routines. On the whole served Creek contracts tree the wider pairing adds 1,404
+family comparisons and **no** new lead (one before, one after), and it is faster,
+because the sites are computed once per routine instead of once per pair. Three
+harness trees (`dvdf`, `adversarial`, `erc4626`) report zero before and zero
+after. The four-language fixture reports the same defect in Move, Rust, Python
+and Solidity and stays silent on all four guarded twins.
+
+What it does not do, and says so:
+
+- A guard expressed as a call into a helper (`if (!is_solvent(...))`) is not read
+  as a guard at all, so its twin's bare site is still reported. That errs toward
+  a lead, never toward a clean result.
+- A twin whose body diverged *and* whose name shares no word is not paired. The
+  evidence is weak on both axes, and pairing there would be a guess.
+- A quantity spelled in unrelated words (`outstanding` for the same field as
+  `debt_amount`) is not related; only a word-boundary superset is.
+- A `*=`/`+=` overflow, or an underflow through a `u128` width change, is outside
+  the class: the check reads an explicit subtraction or division.
+
+Acceptance bar: `tests/test_arith_asymmetry.py`, which pins the four-language
+positive, the guarded twins, the loop-counter negative, the operand relation, the
+diverged-body family pairing, the wrong-quantity rejection, and one row per
+defect.

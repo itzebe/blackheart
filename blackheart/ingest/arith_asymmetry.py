@@ -79,13 +79,17 @@ class ArithAsymmetry:
     twin_guard: str
     similarity: float
     severity: str
+    #: ``similar`` when the bodies are near-clones, ``family`` when the pair is
+    #: known by its shared operation name and the quantities alone
+    basis: str = "similar"
 
     def describe(self) -> str:
         where = f"{self.path}:{self.line}"
         twin = f"{self.twin_name} at {self.twin_path}:{self.twin_line}"
+        why = "" if self.basis == "similar" else ", sibling family"
         return (
             f"{self.name} at {where}: bare `{self.operand}` where {twin} "
-            f"establishes `{self.twin_guard}` first (similarity {self.similarity:.2f})"
+            f"establishes `{self.twin_guard}` first (similarity {self.similarity:.2f}{why})"
         )
 
     def to_dict(self) -> dict[str, object]:
@@ -102,6 +106,7 @@ class ArithAsymmetry:
             "twin_guard": self.twin_guard,
             "similarity": round(self.similarity, 3),
             "severity": self.severity,
+            "basis": self.basis,
         }
 
 
@@ -117,6 +122,39 @@ class ArithStats:
 
 def _usable(lhs: str, rhs: str) -> bool:
     return lhs != rhs and lhs not in _LOOPISH and rhs not in _LOOPISH
+
+
+_CAMEL = re.compile(r"[A-Z]+(?![a-z])|[A-Z][a-z0-9]*|[a-z0-9]+")
+
+
+def _name_tokens(name: str) -> frozenset[str]:
+    """The words an identifier is built from."""
+    return frozenset(part.lower() for part in _CAMEL.findall(name.replace("_", " "))
+                     if part)
+
+
+def _relates(left: str, right: str) -> bool:
+    """The same quantity spelled at two lengths (`amount` / `repay_amount`).
+
+    Containment, not overlap: `reserve_debt` and `debt_amount` share a word and
+    are different quantities, so a shared word alone would be a guess.
+    """
+    if left == right:
+        return True
+    a, b = _name_tokens(left), _name_tokens(right)
+    if not a or not b:
+        return False
+    small, large = (a, b) if len(a) <= len(b) else (b, a)
+    # A single generic word is not an identity: `amount` is contained in
+    # `debt_amount`, and `debt` in `debt_to_burn`, and neither pair is the same
+    # quantity. Two words and a strict subset are, so `debt_amount` still finds
+    # `total_debt_amount`.
+    return len(small) >= 2 and small < large
+
+
+def _family(left: str, right: str) -> bool:
+    """Two routines of one operation family (`handle_repay` / `handle_liquidation`)."""
+    return any(len(token) >= 4 for token in _name_tokens(left) & _name_tokens(right))
 
 
 def _line_of(unit: FunctionUnit, offset: int) -> int:
@@ -177,13 +215,6 @@ def sites(unit: FunctionUnit) -> list[ArithSite]:
     return found
 
 
-def _keyed(unit: FunctionUnit) -> dict[tuple[str, str], list[ArithSite]]:
-    out: dict[tuple[str, str], list[ArithSite]] = {}
-    for site in sites(unit):
-        out.setdefault((site.operator, site.lhs), []).append(site)
-    return out
-
-
 def _jaccard(left: FunctionUnit, right: FunctionUnit) -> float:
     union = left.shingles | right.shingles
     if not union:
@@ -196,7 +227,7 @@ def _severity(operator: str) -> str:
 
 
 def _lead(bare_unit: FunctionUnit, bare: ArithSite, twin: FunctionUnit,
-          guard: ArithSite, similarity: float) -> ArithAsymmetry:
+          guard: ArithSite, similarity: float, basis: str = "similar") -> ArithAsymmetry:
     return ArithAsymmetry(
         path=bare_unit.path,
         line=bare.line,
@@ -209,35 +240,48 @@ def _lead(bare_unit: FunctionUnit, bare: ArithSite, twin: FunctionUnit,
         twin_guard=guard.evidence,
         similarity=similarity,
         severity=_severity(bare.operator),
+        basis=basis,
     )
 
 
 def _pair_leads(left: FunctionUnit, right: FunctionUnit,
-                similarity: float) -> list[ArithAsymmetry]:
+                left_sites: list[ArithSite], right_sites: list[ArithSite],
+                similarity: float, *, both_operands: bool = False,
+                basis: str = "similar") -> list[ArithAsymmetry]:
+    """Pair a bare site with a twin's guarded site on the same quantity.
+
+    Two identifiers name the same quantity when one is the other's words plus
+    more (`debt_amount` / `total_debt_amount`), so a routine that spells it
+    differently is not proof that it handles something else.
+
+    ``both_operands`` is the price of pairing on weaker evidence: a sibling
+    known only by its name must subtract the same two quantities, while a
+    near-clone already shows the same shape and only needs the left-hand one.
+    """
     leads: list[ArithAsymmetry] = []
-    left_keyed, right_keyed = _keyed(left), _keyed(right)
-    for key in sorted(left_keyed.keys() & right_keyed.keys()):
-        left_sites, right_sites = left_keyed[key], right_keyed[key]
-        left_guard = next((s for s in left_sites if s.guarded), None)
-        right_guard = next((s for s in right_sites if s.guarded), None)
-        left_bare = next((s for s in left_sites if not s.guarded), None)
-        right_bare = next((s for s in right_sites if not s.guarded), None)
-        if left_guard is not None and right_bare is not None:
-            leads.append(_lead(right, right_bare, left, left_guard, similarity))
-        if right_guard is not None and left_bare is not None:
-            leads.append(_lead(left, left_bare, right, right_guard, similarity))
+    for site in left_sites:
+        for other in right_sites:
+            if site.operator != other.operator or not _relates(site.lhs, other.lhs):
+                continue
+            if both_operands and not _relates(site.rhs, other.rhs):
+                continue
+            if site.guarded and not other.guarded:
+                leads.append(_lead(right, other, left, site, similarity, basis))
+            elif other.guarded and not site.guarded:
+                leads.append(_lead(left, site, right, other, similarity, basis))
     return leads
 
 
 def find_asymmetries(units: list[FunctionUnit],
                      *, min_similarity: float = _MIN_SIMILARITY,
                      ) -> tuple[list[ArithAsymmetry], int]:
-    """Compare near-identical routines for an ordering only one of them makes."""
+    """Compare routines for an ordering only one of them makes."""
     ordered = sorted(units, key=lambda unit: unit.tokens)
+    found = {index: sites(unit) for index, unit in enumerate(ordered)}
     leads: list[ArithAsymmetry] = []
     pairs = 0
     for index, left in enumerate(ordered):
-        for right in ordered[index + 1:]:
+        for offset, right in enumerate(ordered[index + 1:], start=index + 1):
             if right.tokens > left.tokens * 2:
                 break
             if (left.path, left.line) == (right.path, right.line):
@@ -246,7 +290,28 @@ def find_asymmetries(units: list[FunctionUnit],
             similarity = _jaccard(left, right)
             if similarity < min_similarity:
                 continue
-            leads.extend(_pair_leads(left, right, similarity))
+            leads.extend(_pair_leads(left, right, found[index], found[offset],
+                                     similarity))
+    # A twin is not always a near-clone. `handle_repay` grows and its
+    # liquidation counterpart does not, and a threshold over the bodies then
+    # hides exactly the pair the author wrote side by side. In one container the
+    # operation family is evidence of its own, but weaker evidence has to be
+    # paid for: both operands must be the same quantity, not just the left one.
+    by_path: dict[str, list[int]] = {}
+    for index, unit in enumerate(ordered):
+        by_path.setdefault(unit.path, []).append(index)
+    for group in by_path.values():
+        for position, first in enumerate(group):
+            for second in group[position + 1:]:
+                one, two = ordered[first], ordered[second]
+                if (one.path, one.line) == (two.path, two.line):
+                    continue
+                if not _family(one.name, two.name):
+                    continue
+                pairs += 1
+                leads.extend(_pair_leads(one, two, found[first], found[second],
+                                         _jaccard(one, two),
+                                         both_operands=True, basis="family"))
     # One row per defect. A bare site pairs with every clone that guards it, and a
     # fixture pair beside its guarded twin reported the same defect three times;
     # the closest twin is kept, and a same-file twin wins a tie because it is the

@@ -164,3 +164,81 @@ def test_one_row_per_defect_however_many_twins_guard_it() -> None:
     # a same-file twin wins the tie: that is the pair the author wrote side by side
     assert move.twin_path == move.path
     assert move.twin_name == "handle_liquidation"
+
+
+def test_a_quantity_named_at_another_length_still_pairs() -> None:
+    """One routine spells the quantity `debt_amount`, the twin `total_debt_amount`.
+
+    The defect is the same defect; a name difference between the two paths is not
+    a defence, so the sites must still pair.
+    """
+    source = """
+module probe::renamed;
+public fun handle_repay(debt_amount: u64, debt_interest: u64): u64 {
+    let burned = debt_amount - debt_interest;
+    burned
+}
+public fun handle_settle(total_debt_amount: u64, debt_interest: u64): u64 {
+    let burned = if (total_debt_amount > debt_interest) { total_debt_amount - debt_interest } else { 0 };
+    burned
+}
+"""
+    units = clone_drift.extract_units("renamed.move", source)
+
+    leads, _ = arith.find_asymmetries(units)
+
+    assert len(leads) == 1
+    assert leads[0].name == "handle_repay"
+    assert leads[0].twin_name == "handle_settle"
+    assert leads[0].basis == "similar"
+    assert leads[0].operand == "debt_amount - debt_interest"
+
+
+def test_a_twin_whose_body_diverged_is_still_a_sibling() -> None:
+    """`handle_repay` grew and `handle_liquidation` did not.
+
+    A similarity threshold over the bodies hides exactly the pair the author
+    wrote side by side, so a shared operation family and the same quantity are
+    evidence enough on their own.
+    """
+    filler = "\n".join(f"    let step{index} = debt_amount + {index};" for index in range(12))
+    source = f"""
+module probe::diverged;
+public fun handle_repay(debt_amount: u64, debt_interest: u64): u64 {{
+{filler}
+    debt_amount - debt_interest
+}}
+public fun handle_liquidation(debt_amount: u64, debt_interest: u64): u64 {{
+    if (debt_amount > debt_interest) {{ debt_amount - debt_interest }} else {{ 0 }}
+}}
+"""
+    units = clone_drift.extract_units("diverged.move", source)
+
+    leads, _ = arith.find_asymmetries(units)
+
+    assert len(leads) == 1
+    assert leads[0].name == "handle_repay"
+    assert leads[0].twin_name == "handle_liquidation"
+    assert leads[0].basis == "family"
+
+
+def test_a_sibling_working_on_another_quantity_is_not_a_lead() -> None:
+    """Sibling names are not enough: the arithmetic must be on the same quantity.
+
+    `reserve_amount` and `debt_amount` share a word but are different quantities,
+    and claiming otherwise would be the guess this tool refuses to make.
+    """
+    source = """
+module probe::unrelated;
+public fun handle_repay(reserve_amount: u64, fee: u64): u64 {
+    reserve_amount - fee
+}
+public fun handle_liquidation(debt_amount: u64, debt_interest: u64): u64 {
+    if (debt_amount > debt_interest) { debt_amount - debt_interest } else { 0 }
+}
+"""
+    units = clone_drift.extract_units("unrelated.move", source)
+
+    leads, _ = arith.find_asymmetries(units)
+
+    assert leads == []
