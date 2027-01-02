@@ -651,3 +651,19 @@ def test_the_cli_compiles_the_control_rather_than_asking_for_bytecode(tmp_path, 
                  "--control-source", str(tree / "guarded")])
     assert code == 0
     assert "DIVERGENCE" in capsys.readouterr().out
+
+
+def test_the_backlog_reader_does_not_apply_to_a_tree_it_cannot_read():
+    """`model-gaps` reads Solidity and Vyper, and must say so.
+
+    On a Rust/Anchor tree it profiled nothing and `ways` recorded it as
+    APPLIED with zero gaps -- "modelled 0/0 function(s)" beside a model-search
+    witness. A technique that read nothing is not a technique that found
+    nothing: the run has to name the reason.
+    """
+    report = discover(FIXTURES / "go_ledger", only=("model-gaps",), deep=True,
+                      deep_budget_s=60)
+    run = report.by_technique()["model-gaps"]
+    assert run.status == NOT_APPLICABLE
+    assert "Solidity" in run.reason and "Vyper" in run.reason
+    assert not run.leads
