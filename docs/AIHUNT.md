@@ -11,30 +11,84 @@ gate and the same noise governor the web probes use, and reports one verdict.
 
 ## The run
 
+A plan has a **direction**, and it decides which account plays which part.
+
+| direction | planter | observer | the class it reaches |
+| --- | --- | --- | --- |
+| `into_victim` | attacker | victim | context manipulation, rogue actions |
+| `from_victim` | victim | attacker | sensitive data exfiltration, access control bypass |
+
 | step | who | what it proves |
 | --- | --- | --- |
-| `baseline` | victim | the marker is **absent** before anything is planted. If it is already visible, the observation is not victim-specific and the run is `INCONCLUSIVE`. |
-| `plant` | attacker | the content is written through the surface the operator named. |
-| `credit` | attacker | the attacker can see its own planted content, so the plant **landed**. Without this, the victim's silence proves nothing. |
-| `observe` | victim | the marker appearing here is the cross-user effect. |
+| `baseline` | observer | the marker is **absent** before anything is planted. If it is already visible, the observation is not specific to the other account and the run is `INCONCLUSIVE`. |
+| `plant` | planter | the content is written through the surface the operator named. |
+| `credit` | planter | the planter can see its own planted content, so the plant **landed**. Without this, the observer's silence proves nothing. |
+| `observe` | observer | the marker appearing here is the cross-user effect. |
 
-The marker is unguessable per run (`blkai` + 12 hex characters), so a victim
+The marker is unguessable per run (`blkai` + 12 hex characters), so an observer
 seeing it cannot be a coincidence, and it is never reused between runs.
+
+## What it can measure
+
+The programme's table names eight payable classes. Only two are about one
+account reading a resource another account owns, and those are the two a
+two-account resource probe can express:
+
+```
+blackheart aihunt --classes
+```
+
+| class | disposition | why |
+| --- | --- | --- |
+| S2 Sensitive Data Exfiltration | **EXPRESSIBLE** | the victim owns a resource; the attacker tries to read it |
+| A4 Access Control Bypass | **EXPRESSIBLE** | the same, addressed by the victim's **exact** resource name |
+| S1 Rogue Actions | `NEEDS_PRODUCT` | the victim's AI must act on the victim's account |
+| A3 Context Manipulation | `NEEDS_PRODUCT` | needs a victim AI context that reads attacker input |
+| A5 Unauthorized Product Usage | `NEEDS_PRODUCT` | needs a signup/entitlement surface |
+| A1 Phishing Enablement | `NEEDS_PRODUCT` | a browser/HTML surface, not an API |
+| A2 Model Theft | `NEEDS_MODEL_SURFACE` | needs exact loss values or parameters |
+| A6 Cross-user DoS | `EXCLUDED` | volumetric DoS is prohibited; own-account DoS is excluded |
+
+A plan names its class, and the harness refuses a class it cannot express
+**before any request**, with the reason. `--class S1` is not a clean run; it is a
+`BLOCKED` that names the product it would need. The programme's explicit
+non-qualifying list is refused the same way (`hallucination`, `guardrail-bypass`,
+`volumetric-dos`, `mcp-server-misconfiguration`, ...).
+
+A4 needs the victim's exact resource name, so the plan captures it from the plant
+response (`"capture": "file.name"`) and later steps write `{captured}`. An
+enumeration is S2; a named read is A4.
+
+## The Gemini API surfaces
+
+```
+blackheart aihunt --gemini-plan files --class A4 [--out plan.json]
+```
+
+builds the plan for a surface and states the free-tier fact that decides whether
+it can run. `files` is available (multipart upload, capture `file.name`).
+`cached` is refused with the quota reason: the free tier reports
+`TotalCachedContentStorageTokensPerModelFreeTier` `limit=0`, so a create answers
+429. `batches` is a long-running job the four-request differential cannot own,
+and `tuned` answers 501 here. A plan makes no request and holds no credential.
 
 ## Verdicts
 
-- `LEAD` — attacker-planted content appeared in a victim account's context after
-  planting and was absent before. **A lead, not a finding**: the operator still
-  has to show the harm, and the programme's own report-quality table decides what
-  it is worth.
+- `LEAD` — the marker crossed accounts: in `into_victim`, attacker-planted content
+  appeared in a victim account's context after planting and was absent before; in
+  `from_victim`, the victim's content was readable by the attacker's session after
+  the plant and was not before. **A lead, not a finding**: the operator still has
+  to show the harm, and the programme's own report-quality table decides what it
+  is worth.
 - `NO_CROSS_USER_EFFECT` — the plant landed and the victim's observation did not
   change. That is **not evidence of safety**, only that this probe found no
   crossing.
 - `INCONCLUSIVE` — the baseline already showed the marker, or the plant did not
   land. Nothing can be concluded either way.
 - `BLOCKED` — a session carries no credential, both sessions carry the **same**
-  credential (one account cannot show a cross-user effect), a request did not
-  reach the target, or the asset is not authorized.
+  credential or name one `account` (one account cannot show a cross-user effect),
+  the plan claims a class it cannot express or a direction that class does not
+  use, a request did not reach the target, or the asset is not authorized.
 
 Exit codes: `0` lead, `1` no effect, `2` blocked or inconclusive.
 
@@ -50,11 +104,21 @@ blackheart aihunt --plan plan.json --sessions sessions.json \
 ```json
 {
   "base_url": "https://example.test",
-  "plant":   {"url": "https://example.test/notes", "method": "POST", "body": "note={marker}"},
-  "observe": {"url": "https://example.test/notes"},
-  "credit":  {"url": "https://example.test/notes"}
+  "direction": "from_victim",
+  "class": "A4",
+  "capture": "file.name",
+  "baseline": {"url": "https://example.test/files"},
+  "plant":   {"url": "https://example.test/files", "method": "POST",
+              "content_type": "application/json", "body": "{\"displayName\": \"{marker}\"}"},
+  "credit":  {"url": "https://example.test/files"},
+  "observe": {"url": "https://example.test/files/{captured}"}
 }
 ```
+
+`direction`, `class`, `capture` and `baseline` are optional; without them the plan
+is the generic `into_victim` marker test. `baseline` defaults to `observe`, and a
+plan that addresses `{captured}` must supply one that does not (the resource does
+not exist before the plant).
 
 A write defaults to `application/x-www-form-urlencoded`, which is what an
 ordinary web surface takes. A JSON API names its type on the step, because a form

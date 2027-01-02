@@ -16250,10 +16250,47 @@ def cmd_guard_trace(args: argparse.Namespace) -> int:
 
 def cmd_aihunt(args: argparse.Namespace) -> int:
     """Two accounts, one plant, one observation: did content cross accounts?"""
-    from .aihunt import load_plan, load_sessions, run_plan
+    from .aihunt import classes as ai_classes
+    from .aihunt import gemini, load_plan, load_sessions, run_plan
 
+    if args.classes:
+        rows = ai_classes.coverage()
+        if args.json:
+            print(json.dumps({"policy": ai_classes.POLICY_URL,
+                              "policy_ref": ai_classes.POLICY_REF,
+                              "classes": rows}, indent=2))
+        else:
+            print(f"policy: {ai_classes.POLICY_REF}")
+            for row in rows:
+                print(f"  {row['key']:<3} {row['title']:<38} "
+                      f"{row['disposition']:<18} {row['direction']}")
+            expressible = [r["key"] for r in rows if r["disposition"] == "EXPRESSIBLE"]
+            print(f"expressible by a resource probe: {', '.join(expressible)}")
+        return 0
+
+    if args.gemini_plan:
+        try:
+            doc = gemini.plan_dict(args.gemini_plan, args.klass or "",
+                                   model=args.model or gemini.DEFAULT_MODEL)
+        except ValueError as exc:
+            print(f"aihunt: {exc}", file=sys.stderr)
+            return 2
+        text = json.dumps(doc, indent=2)
+        if args.out:
+            Path(args.out).write_text(text + "\n", encoding="utf-8")
+        print(text)
+        return 0
+
+    if not args.plan or not args.sessions:
+        print("aihunt: --plan and --sessions are required for a run (or use "
+              "--classes / --gemini-plan)", file=sys.stderr)
+        return 2
     try:
         plan = load_plan(args.plan)
+        if args.klass or args.direction:
+            from dataclasses import replace as _replace
+            plan = _replace(plan, class_key=args.klass or plan.class_key,
+                            direction=args.direction or plan.direction)
         sessions = load_sessions(args.sessions)
     except (OSError, ValueError, KeyError) as exc:
         print(f"aihunt: cannot load the run: {exc}", file=sys.stderr)
@@ -16280,6 +16317,9 @@ def cmd_aihunt(args: argparse.Namespace) -> int:
         print(json.dumps(result.to_dict(), indent=2))
     else:
         print(f"verdict : {result.verdict}")
+        if result.class_key:
+            print(f"class   : {result.class_key} {result.class_title}")
+        print(f"direction: {result.direction}")
         print(f"marker  : {result.marker or '-'}")
         print(f"reason  : {result.reason}")
         if result.detail:
@@ -18010,10 +18050,21 @@ def build_parser() -> argparse.ArgumentParser:
 
     ad = sub.add_parser(
         "aihunt", help="two-account differential: did attacker content reach a victim?")
-    ad.add_argument("--plan", required=True,
-                    help="JSON plan: {base_url, plant{url,method,body}, observe{...}, credit{...}}")
-    ad.add_argument("--sessions", required=True,
+    ad.add_argument("--plan", default="",
+                    help="JSON plan: {base_url, direction, class, capture, plant{...}, "
+                         "observe{...}, credit{...}}")
+    ad.add_argument("--sessions", default="",
                     help="JSON: {\"attacker\": {headers}, \"victim\": {headers}} (two distinct accounts)")
+    ad.add_argument("--class", dest="klass", default="",
+                    help="payable AI VRP class to claim (S2 and A4 are expressible here)")
+    ad.add_argument("--direction", choices=("into_victim", "from_victim"), default="",
+                    help="override the plan's direction")
+    ad.add_argument("--classes", action="store_true",
+                    help="print every payable AI VRP class and what can measure it")
+    ad.add_argument("--gemini-plan", default="",
+                    help="emit a plan for a Gemini surface (files, cached) and exit")
+    ad.add_argument("--model", default="",
+                    help="model for --gemini-plan (default: models/gemini-3.5-flash-lite)")
     ad.add_argument("--authorization", default="",
                     help="authorization record JSON; a cross-user run is active testing")
     ad.add_argument("--allow-private", action="store_true",
