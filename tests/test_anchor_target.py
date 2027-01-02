@@ -1049,3 +1049,86 @@ def test_a_comparison_against_an_unbound_account_pins_nothing(tmp_path):
     owner = _helper_owner(tmp_path, "==", "vault.owner", "&ctx.accounts.leader")
     assert owner["leader"] == "victim", "the caller picks both sides"
     assert owner["vault"] == "victim", "and the account it compares against is unbound too"
+
+
+# -- an admin membership check is not an unprivileged route ------------------ #
+#: Exponent's `add_farm` / `add_emission`: the accounts struct declares a
+#: writable account no attribute binds, and the only authorization is a
+#: membership test inside `validate()` -- `hot_admin.is_admin(signer.key())?` --
+#: reached through `#[access_control(...)]`. The model read the body but knew no
+#: pattern for `is_admin`, so the instruction stayed on the attacker's surface
+#: and the certification reported "authorization broken in 1 step(s)" on an
+#: instruction no unprivileged caller can reach.
+ADMIN_HEAD = """
+use anchor_lang::prelude::*;
+#[program]
+pub mod vault {
+    use super::*;
+    pub fn add_farm(ctx: Context<AddFarm>) -> Result<()> { Ok(()) }
+    pub fn deposit(ctx: Context<Deposit>) -> Result<()> { Ok(()) }
+}
+"""
+
+ADMIN_GATED = ADMIN_HEAD + """
+#[derive(Accounts)]
+pub struct AddFarm<'info> {
+    #[account(mut, realloc = MarketTwo::size_of(8), realloc::payer = fee_payer)]
+    pub market: Account<'info, MarketTwo>,
+    pub signer: Signer<'info>,
+    #[account(mut)]
+    pub fee_payer: Signer<'info>,
+    pub admin_state: Account<'info, Admin>,
+}
+
+impl AddFarm<'_> {
+    fn validate(&self) -> Result<()> {
+        self.admin_state.principles.hot_admin.is_admin(&self.signer.key())?;
+        Ok(())
+    }
+}
+
+#[derive(Accounts)]
+pub struct Deposit<'info> {
+    #[account(mut)]
+    pub market: AccountInfo<'info>,
+    pub owner: Signer<'info>,
+}
+"""
+
+#: The same two instructions with the membership check removed: the skip must be
+#: caused by the check, not by the shape of the struct.
+ADMIN_GATED_WITHOUT_CHECK = ADMIN_GATED.replace(
+    "self.admin_state.principles.hot_admin.is_admin(&self.signer.key())?;", "")
+
+
+def test_an_admin_gated_instruction_is_not_the_attackers_route(tmp_path):
+    target = _target(tmp_path, ADMIN_GATED)
+    assert target is not None
+    names = [op.name for op in target.ops()]
+    assert not any("add_farm" in name for name in names), (
+        "an unprivileged caller cannot satisfy an admin membership test")
+    reasons = dict(target.skipped_instructions)
+    reason = next((text for label, text in reasons.items() if "add_farm" in label), "")
+    assert "admin" in reason.lower(), (
+        "the exclusion is named, not silent -- a gap is never a silence")
+    cert = certify(target, CertifyConfig(max_depth=2))
+    assert not any("add_farm" in str(v.get("sequence", "")) for v in cert.violations)
+
+
+def test_without_the_membership_check_the_instruction_is_modelled(tmp_path):
+    """The counterfactual: remove `is_admin` and the same struct is reachable."""
+    target = _target(tmp_path, ADMIN_GATED_WITHOUT_CHECK)
+    assert target is not None
+    names = [op.name for op in target.ops()]
+    assert any("add_farm" in name for name in names), (
+        "with no membership test the writable account is the attacker's route")
+    cert = certify(target, CertifyConfig(max_depth=2))
+    assert cert.violations, "and the unbound writable account is reported"
+
+
+def test_a_reachable_unbound_account_is_still_reported_beside_a_gated_one(tmp_path):
+    """Skipping the gated instruction must not silence the other instruction."""
+    target = _target(tmp_path, ADMIN_GATED)
+    assert target is not None
+    cert = certify(target, CertifyConfig(max_depth=2))
+    assert cert.violations, "the ungated instruction still breaks authorization"
