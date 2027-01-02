@@ -111,6 +111,13 @@ def adapt(claim: Claim, *, models: dict[str, Any], stack: Iterable[str] = ()
             "the priced venue model: the canonical attack is composed and priced "
             "against the parameters this source declares", True))
 
+    if claim.kind == "ORDERING":
+        instruments.append(Instrument(
+            "metamorphic",
+            "the metamorphic relations: split-additivity, reversibility and "
+            "commutativity compare two runs of the same target, so an order- or "
+            "first-mover-dependent outcome is a divergence the claim denies", True))
+
     if claim.kind == "ROUNDING":
         instruments.append(Instrument(
             "math",

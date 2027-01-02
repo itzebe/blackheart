@@ -27,6 +27,12 @@ MODALS = (
     "immutable", "atomic", "impossible", "prevent", "prevents", "ensure",
     "ensures", "ensured", "must", "will not", "may not", "no one", "nobody",
     "unauthorised", "unauthorized", "audited", "assume", "assumes", "assumption",
+    # How an author states an *ordering* or *independence* claim: "the order of
+    # deposits does not matter", "the result does not depend on which call goes
+    # first". Without these the canonical phrasing of a sequence claim was not
+    # mined at all.
+    "does not matter", "does not depend", "do not depend", "independent of",
+    "unaffected by", "regardless of",
 )
 
 #: Claim kinds, each one a statement shape an instrument can falsify.

@@ -65,6 +65,13 @@ about its own safety prints *"no claim found ... this is not a clean tree"*.
   claim (`BROKEN`); without a control the result is a **priced lead**, which is
   `SUSPECT` and never `BROKEN`. An unmodelled venue is `NO_LEAD` with the venue's
   own reason in the bound.
+- **`metamorphic`** -- for a claim about **order or independence** ("the order of
+  deposits does not matter", "the result does not depend on which call goes
+  first"). It needs no invariant and no oracle: it runs two executions of the same
+  model (split-additivity, reversibility, commutativity) from a fresh state and
+  reports the actor who ends strictly better in a field another position lost in.
+  That is a measured counterexample to a universal claim, so it is `BROKEN`; the
+  safe direction, and a gain with no matched loss, are not leads at all.
 - **`math`** -- the exact-rational differential, for a claim that states a
   **rounding direction**. The claim's own direction is the property: "a deposit
   never mints more shares than the exact ratio" means the integer result must be
@@ -99,6 +106,8 @@ code differs by one guard:
 | `HonestDonationVault.sol` (its own control) | 1 | **HOLDS_IN_BOUND** |
 | `DonationVault.sol` with no control | 1 | **SUSPECT**: a priced lead, no control to discriminate it |
 | `PriceConsumer.sol` -- a price claim on a tree with no venue | 1 | **NO_LEAD**, bound `manipulation: no venue class matched (PriceConsumer)` |
+| `OrderClaimVault.sol` -- "the order of deposits does not matter", first depositor gets double shares | 1 | **BROKEN**: `commutativity` -- the attacker ends 100 better in `balanceOf` while another position loses 100 |
+| `HonestOrderVault.sol` -- the same claim, no bonus | 1 | **HOLDS_IN_BOUND** (`metamorphic: no divergence over 2 plan(s)`) |
 
 That is the whole property: the same published claim, false in one tree and true in
 the other, and the layer tells them apart.

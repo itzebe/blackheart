@@ -285,6 +285,56 @@ _CREDIT_ROLES = ("convert", "deposit", "withdraw", "preview", "redeem",
                  "shares", "payout", "credit", "claim", "mint")
 
 
+def _metamorphic(claim: Claim, models: dict[str, Any]) -> tuple[
+        tuple[list[str], list[str]], bool, str]:
+    """Compare two runs of the same model and look for a relative advantage.
+
+    A claim about order is a universal statement ("the outcome does not depend on
+    which of two equal calls goes first"). The metamorphic relations falsify it
+    without an invariant: they run both orders from a fresh state and report the
+    actor who ends strictly better in a field another position lost in.
+    """
+    from ..metamorphic.engine import MetamorphicConfig, run_metamorphic
+
+    # The claim names a file, not a contract: the model whose surface is declared
+    # in that file is the one that speaks for it, and a tree with a single model
+    # has only one candidate.
+    stem = Path(claim.file).stem
+    chosen = [name for name in models if name == stem]
+    if not chosen and len(models) == 1:
+        chosen = list(models)
+    if not chosen:
+        return ([], []), False, (
+            f"metamorphic: no model for the contract that publishes this claim "
+            f"({claim.file}); a claim about another contract's order is not this "
+            "one's to make")
+    target = models[chosen[0]][0]
+    from ..ingest.source_model import source_authority
+
+    try:
+        # The same authorisation a `metamorphic --source` run uses: the operator's
+        # own tree, under the source-review authority.
+        with source_authority():
+            report = run_metamorphic(target, MetamorphicConfig())
+    except Exception as exc:  # noqa: BLE001 -- a refused run is a reason
+        return ([], []), False, f"metamorphic: {str(exc).splitlines()[0][:120]}"
+    leads = report.leads
+    if leads:
+        first = leads[0]
+        loss = first.victim_loss or first.protocol_loss
+        return ([f"{first.relation}: the {first.favored} actor ends "
+                 f"{first.favored_gain} better in {first.primary_field or 'its value'} "
+                 f"while another position loses {loss} -- a measured counterexample "
+                 "to the claim, on the model"], []), True, (
+            f"metamorphic: {len(leads)} divergence(s) over {report.plans_run} plan(s)")
+    # A miss is only evidence when the engine actually ran the relations, and an
+    # incomplete model can never be read as a held claim.
+    ran = bool(report.plans_run) and report.verdict not in ("INCOMPLETE", "UNEVALUABLE")
+    return ([], []), ran, (
+        f"metamorphic: {report.verdict.lower().replace('_', ' ')} over "
+        f"{report.plans_run} plan(s)")
+
+
 def _math_witnesses(claim: Claim, root: Path) -> tuple[list[str], int]:
     """Run the exact-rational differential against the claim's own direction.
 
@@ -499,6 +549,12 @@ def audit(root: str | Path, *, docs: Iterable[str | Path] = (), depth: int = 2,
                 bound_parts.append(note)
                 evidence.extend(priced[0])
                 leads.extend(priced[1])
+            elif instrument.name == "metamorphic":
+                priced, ran, note = _metamorphic(claim, models)
+                executed = executed or ran
+                bound_parts.append(note)
+                evidence.extend(priced[0])
+                leads.extend(priced[1])
             elif instrument.name == "math":
                 witnesses, checked = _math_witnesses(
                     claim, path if path.is_dir() else path.parent)
@@ -523,8 +579,9 @@ def audit(root: str | Path, *, docs: Iterable[str | Path] = (), depth: int = 2,
                 if static:
                     verdicts.append(ClaimVerdict(
                         claim=claim, verdict="SUSPECT",
-                        instrument=instrument.name,
-                        evidence=tuple(static + leads),
+                        instrument=",".join(used),
+                        evidence=tuple(static + leads + evidence),
+                        bound="; ".join(bound_parts) or "bounded by the instruments listed",
                         reason="a static rule points at this claim; no witness yet"))
                     break
         else:

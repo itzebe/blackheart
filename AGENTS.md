@@ -741,8 +741,15 @@ of "only X may move funds": a payout that reads a per-caller claim or compares t
 caller to an authority is guarded -- even when the model could not lower that check
 into a guard -- and a payout that consults nothing about its caller pays anyone.
 It is measured from the rest state **and** a funded one, because a vault holds
-nothing before it is funded and every payout would otherwise move zero. A claim about a **sequence** ("the share price cannot be moved within a single
-transaction") is priced by the venue model, and only a control that survives the
+nothing before it is funded and every payout would otherwise move zero. A claim about **order or independence** ("the order of deposits does not matter")
+is falsified by the metamorphic relations, which need no invariant: two equal
+deposits by two actors run in both orders, and a first-mover bonus gives one 100
+more shares and the other 100 fewer -- the claim contradicted by a measured pair
+of runs, with the honest twin holding. The canonical phrasing of such a claim
+("does not matter", "does not depend on", "independent of", "unaffected by",
+"regardless of") is now a **modal** in the miner, because without it the claim
+was never mined at all. A claim about a **sequence** ("the share price cannot be
+moved within a single transaction") is priced by the venue model, and only a control that survives the
 same attack turns the price into a broken claim -- without one it is a priced
 lead and the verdict says `SUSPECT`, never `BROKEN`. Two defects surfaced on the
 way: a static rule hit used to short-circuit the executable instrument that could

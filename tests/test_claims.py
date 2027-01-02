@@ -212,3 +212,31 @@ def test_a_tree_with_no_venue_names_the_venue_model_s_reason():
     assert oracle, render(report)
     assert oracle[0].verdict == "NO_LEAD"
     assert "no venue class matched" in oracle[0].bound
+
+
+def test_an_ordering_claim_is_broken_by_a_commutativity_divergence():
+    """"The order of deposits does not matter" is falsified without an invariant.
+
+    Two equal deposits by two actors, run in both orders: the first-mover bonus
+    gives one actor 100 more shares and the other 100 fewer, which is the claim
+    contradicted by a measured pair of runs.
+    """
+    report = audit(FIXTURES / "OrderClaimVault.sol")
+    verdict = report.verdicts[0]
+    assert verdict.verdict == "BROKEN", render(report)
+    assert "metamorphic" in verdict.instrument
+    evidence = " ".join(verdict.evidence)
+    assert "commutativity" in evidence
+    assert "loses 100" in evidence
+
+
+def test_an_ordering_claim_that_holds_is_not_accused():
+    report = audit(FIXTURES / "HonestOrderVault.sol")
+    assert [v.verdict for v in report.verdicts] == ["HOLDS_IN_BOUND"], render(report)
+
+
+def test_the_canonical_phrasing_of_an_independence_claim_is_mined():
+    """A claim worded "does not depend on" is a claim; the miner must see it."""
+    claims = extract_claims(FIXTURES / "OrderClaimVault.sol")
+    assert [c.kind for c in claims] == ["ORDERING"]
+    assert "does not matter" in claims[0].text
