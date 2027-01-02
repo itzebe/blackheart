@@ -26,6 +26,24 @@ def test_a_googleapis_host_routes_to_cloud() -> None:
     assert classify("https://storage.googleapis.com/my-bucket").program_id == "google-cloud"
 
 
+def test_the_gemini_api_host_routes_to_the_ai_program() -> None:
+    """AI Studio is a Standard-tier product of the AI VRP, and this is its API host.
+
+    Routing it to ``google-cloud`` sent an operator at the wrong program's scope,
+    exclusions and reward table.
+    """
+    r = classify("https://generativelanguage.googleapis.com/v1beta/models")
+    assert r.kind == "ai"
+    assert r.program_id == "ai-vrp"
+
+
+def test_vertex_ai_stays_with_the_cloud_program() -> None:
+    """The AI VRP excludes Vertex AI and other Cloud products in its own words."""
+    r = classify("us-central1-aiplatform.googleapis.com")
+    assert r.kind == "cloud"
+    assert r.program_id == "google-cloud"
+
+
 def test_a_google_repository_routes_to_oss() -> None:
     assert classify("github.com/google/boringssl").program_id == "google-oss"
 
@@ -96,6 +114,27 @@ def test_a_routing_serialises_without_losing_its_reasons() -> None:
 
 # --- verified policy snapshots -------------------------------------------------
 
+#: A rules document a person could read: enough prose to be one, prose-dominated
+#: rather than markup, and carrying the vocabulary a rule uses.
+_RULES_DOCUMENT = "<html><body>\n" + "\n".join(
+    "<p>Any vulnerability in scope for this program must be reported through the "
+    "official form. Out of scope are issues that require a compromised device, and "
+    "a report without a reproduction is closed as informational. Reward amounts "
+    "depend on impact and are decided by the panel.</p>" for _ in range(6)
+) + "\n</body></html>"
+
+#: The shape all nine official Google VRP pages had when measured: a title, a
+#: meta description that says "in scope" and "reward", and no rule text at all.
+_RENDERED_SHELL = (
+    '<!doctype html><html lang="en-US"><head>'
+    "<title>AI Vulnerability Reward Program Rules | Google Bug Hunters</title>"
+    '<meta name="description" content="Get an overview of the rules governing the '
+    "Google VRP and related programs, including what\u2019s in scope and potential "
+    'reward amounts." />'
+    '<base href="/" /><script>window.dataLayer=[];function gtag(){}</script>'
+    "</head><body><app-root></app-root></body></html>"
+)
+
 
 def test_every_program_names_its_own_policy_document() -> None:
     """Nine programs citing one URL is a claim, not a citation."""
@@ -111,7 +150,7 @@ def test_a_typed_reference_with_no_snapshot_is_not_verification(tmp_path) -> Non
 
 
 def test_a_stored_snapshot_verifies_and_tampering_with_it_fails(tmp_path) -> None:
-    text = "Chrome rules: in scope; out of scope; reward; report; vulnerability"
+    text = _RULES_DOCUMENT
     digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
     payload = {"program": "chrome-vrp", "retrieved_at": "2026-01-01T00:00:00Z",
                "sha256": digest, "text": text, "substantive": True}
@@ -144,3 +183,75 @@ def test_a_frozen_snapshot_stays_verifiable_after_a_later_fetch(tmp_path) -> Non
 def test_fetch_refuses_a_non_https_policy_url(tmp_path) -> None:
     with pytest.raises(ValueError):
         policy_store.fetch_policy("chrome-vrp", "http://example.com/rules", store=tmp_path)
+
+
+# --- an integrity proof is not a readability proof ------------------------------
+
+
+def test_a_client_rendered_shell_does_not_claim_readable_rules() -> None:
+    """The meta description says "in scope" and "reward"; no rule is in the page.
+
+    Measured 2027-01-02: all nine official Google VRP pages fetch as this shape,
+    and judging the raw bytes reported eight of them as carrying rule text.
+    """
+    snapshot = policy_store.PolicySnapshot(
+        program="ai-vrp", policy_url="https://example.com/rules",
+        final_url="https://example.com/rules", retrieved_at="2026-01-01T00:00:00Z",
+        status=200, sha256="0" * 64, size=len(_RENDERED_SHELL), text=_RENDERED_SHELL)
+
+    assert snapshot.substantive is False
+    assert snapshot.visible_text == "AI Vulnerability Reward Program Rules | Google Bug Hunters"
+
+
+def test_a_rules_document_a_person_could_read_is_substantive() -> None:
+    assert policy_store.is_substantive(_RULES_DOCUMENT)
+
+
+def test_rule_words_inside_markup_do_not_make_a_document_readable() -> None:
+    """Markers in a script or a comment are not prose a reader can read."""
+    padded = (
+        "<html><head><title>Rules</title><script>"
+        + "in scope out of scope reward report vulnerability " * 80
+        + "</script><!-- in scope out of scope reward report vulnerability "
+        + "vulnerability " * 200 + "--></head><body></body></html>"
+    )
+    assert policy_store.is_substantive(padded) is False
+
+
+def test_a_stored_flag_cannot_certify_readable_rules_over_a_shell(tmp_path) -> None:
+    """A snapshot written before this check was honest still has to be judged.
+
+    ``verify_reference`` recomputes readability from the stored text, so a
+    ``substantive: true`` written by an older build (or by hand) cannot make a
+    routing claim a policy was read when the page carries no rule.
+    """
+    digest = hashlib.sha256(_RENDERED_SHELL.encode("utf-8")).hexdigest()
+    (tmp_path / "ai-vrp.json").write_text(json.dumps({
+        "program": "ai-vrp", "retrieved_at": "2026-01-01T00:00:00Z",
+        "sha256": digest, "text": _RENDERED_SHELL, "substantive": True,
+    }), encoding="utf-8")
+
+    ok, why = policy_store.verify_reference(f"ai-vrp:{digest[:16]}", store=tmp_path)
+    assert ok, why
+    assert "rule text present: yes" not in why
+    assert "rule text present: no" in why
+    assert "read the rules in a browser" in why
+
+
+def test_an_unreadable_snapshot_still_verifies_its_integrity(tmp_path) -> None:
+    """Integrity and readability are separate answers, and neither fakes the other."""
+    digest = hashlib.sha256(_RENDERED_SHELL.encode("utf-8")).hexdigest()
+    (tmp_path / "ai-vrp.json").write_text(json.dumps({
+        "program": "ai-vrp", "retrieved_at": "2026-01-01T00:00:00Z",
+        "sha256": digest, "text": _RENDERED_SHELL,
+    }), encoding="utf-8")
+
+    ok, why = policy_store.verify_reference(f"ai-vrp:{digest[:16]}", store=tmp_path)
+    assert ok and "ai-vrp.json" in why
+    assert "rule text present: no" in why
+
+    (tmp_path / "ai-vrp.json").write_text(json.dumps({
+        "program": "ai-vrp", "sha256": digest, "text": _RENDERED_SHELL + " edited",
+    }), encoding="utf-8")
+    ok2, why2 = policy_store.verify_reference(f"ai-vrp:{digest[:16]}", store=tmp_path)
+    assert not ok2 and "does not match its recorded digest" in why2

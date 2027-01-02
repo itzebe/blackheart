@@ -12,9 +12,11 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import urllib.request
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from html.parser import HTMLParser
 from pathlib import Path
 from typing import Optional
 
@@ -22,6 +24,8 @@ __all__ = [
     "PolicySnapshot",
     "POLICY_STORE",
     "fetch_policy",
+    "is_substantive",
+    "visible_text",
     "verify_reference",
     "store_path",
 ]
@@ -33,6 +37,76 @@ POLICY_STORE = Path(os.environ.get(
 ))
 
 _MAX_BYTES = 1_000_000
+
+_WS_RE = re.compile(r"\s+")
+
+#: Words a rules document uses. Matched against the *visible prose*, never the
+#: raw bytes, then counted together with the thresholds below.
+_MARKERS = ("in scope", "out of scope", "reward", "report", "vulnerab")
+
+# Measured 2027-01-02 against the nine official Google VRP pages: each is a
+# client-rendered shell whose entire visible prose is the page title -- 58 to 83
+# characters, 1.6-2.2% of the document, and at most two markers. A rules
+# document that can actually be read clears all three bounds by a wide margin.
+_MIN_PROSE = 1_500
+_MIN_PROSE_RATIO = 0.05
+
+
+class _ProseExtractor(HTMLParser):
+    """Collects only the text a reader would see.
+
+    A parser rather than a tag-stripping regex, because the title, the ``meta``
+    description and the scripts are exactly what made a 3.7 KB shell look like
+    rules: the description says "in scope" and "reward amounts", which are the
+    words a rule uses, inside a tag nobody reads as a rule.
+    """
+
+    _SKIP = frozenset({"script", "style", "noscript", "template"})
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self._skipping = 0
+        self._parts: list[str] = []
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, Optional[str]]]) -> None:
+        if tag in self._SKIP:
+            self._skipping += 1
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag in self._SKIP and self._skipping:
+            self._skipping -= 1
+
+    def handle_data(self, data: str) -> None:
+        if not self._skipping:
+            self._parts.append(data)
+
+    def prose(self) -> str:
+        return _WS_RE.sub(" ", " ".join(self._parts)).strip()
+
+
+def visible_text(text: str) -> str:
+    """The prose a reader could actually read, with the markup removed."""
+    parser = _ProseExtractor()
+    parser.feed(text)
+    parser.close()
+    return parser.prose()
+
+
+def is_substantive(text: str) -> bool:
+    """Whether a fetched document carries rules a person could read.
+
+    Three bounds and no judgement call: enough prose to be a document, a large
+    enough share of the file to be *prose* rather than markup, and the rule
+    vocabulary inside that prose. A page that fails any of them says so, and the
+    caller must read the rules in a browser instead of assuming them.
+    """
+    prose = visible_text(text)
+    if len(prose) < _MIN_PROSE:
+        return False
+    if len(prose) / max(1, len(text)) < _MIN_PROSE_RATIO:
+        return False
+    lowered = prose.lower()
+    return sum(1 for marker in _MARKERS if marker in lowered) >= 3
 
 
 @dataclass(frozen=True)
@@ -47,6 +121,11 @@ class PolicySnapshot:
     text: str
 
     @property
+    def visible_text(self) -> str:
+        """The snapshot's prose, or the page title when it is a rendered shell."""
+        return visible_text(self.text)
+
+    @property
     def substantive(self) -> bool:
         """Whether the document carries rule text, not only a client-rendered shell.
 
@@ -55,9 +134,7 @@ class PolicySnapshot:
         snapshot is intact; this flag says whether anyone could *read* a rule in
         it, so a routing never implies the policy was understood when it was not.
         """
-        haystack = self.text.lower()
-        markers = ("in scope", "out of scope", "reward", "report", "vulnerab")
-        return sum(1 for m in markers if m in haystack) >= 3 and self.size >= 2000
+        return is_substantive(self.text)
 
     @property
     def reference(self) -> str:
@@ -158,6 +235,10 @@ def verify_reference(reference: str, *, store: Optional[Path] = None) -> tuple[b
         return (False, "snapshot text does not match its recorded digest")
     if not digest.startswith(prefix) and not str(data.get("sha256", "")).startswith(prefix):
         return (False, f"digest {digest[:16]} does not match reference prefix {prefix}")
-    substantive = "yes" if data.get("substantive") else "no - the page may be client-rendered"
+    # Recomputed from the stored text, never read from the stored flag: a
+    # snapshot written before this check was honest (or hand-edited to claim it)
+    # would otherwise certify readable rules over a page that has none.
+    readable = ("yes" if is_substantive(text)
+                else "no - the page may be client-rendered; read the rules in a browser")
     return (True, f"verified against snapshot {path.name} retrieved "
-                  f"{data.get('retrieved_at', '?')} (rule text present: {substantive})")
+                  f"{data.get('retrieved_at', '?')} (rule text present: {readable})")

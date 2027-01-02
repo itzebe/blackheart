@@ -133,7 +133,12 @@ PROGRAMS: tuple[VrpProgram, ...] = (
         title="Google AI VRP",
         policy_url="https://bughunters.google.com/about/rules/google-friends/ai-vulnerability-reward-program-rules",
         kinds=("ai",),
-        assets=(r"^gemini", r"^bard", r"generativeai\.google\.com", r"aistudio\.google\.com"),
+        # ``generativelanguage`` is the Gemini API host that serves AI Studio, which
+        # the program's own tiers table names as a Standard-tier in-scope product;
+        # Vertex AI and other Cloud products are excluded from this program and stay
+        # on ``google-cloud`` (``*-aiplatform.googleapis.com``).
+        assets=(r"^gemini", r"^bard", r"generativeai\.google\.com",
+                r"aistudio\.google\.com", r"generativelanguage\.googleapis\.com"),
         proof=("model and surface", "minimal prompt or input", "harm demonstrated"),
         exclusions=(),
     ),
@@ -146,7 +151,7 @@ _KIND_HINTS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("mobile", ("com.google.apps.",)),
     ("oss", ("github.com/", "googlesource.com/")),
     ("browser", ("chrome", "chromium")),
-    ("ai", ("gemini", "bard", "aistudio", "generativeai")),
+    ("ai", ("gemini", "bard", "aistudio", "generativeai", "generativelanguage")),
 )
 
 

@@ -54,6 +54,29 @@ All notable changes to BLACKHEART are recorded here. The format follows
   never a finding. Acceptance bar: `tests/test_reverse.py`; see `docs/REVERSE.md`.
 
 ### Fixed
+- The **Gemini API host routed to the wrong program**. `generativelanguage.googleapis.com`
+  -- the API behind AI Studio -- matched the `google-cloud` row's `\.googleapis\.com$`
+  pattern, so a routing handed the operator the Cloud VRP's scope, exclusions and
+  reward table for an asset the AI VRP's own tiers table names in scope ("AI
+  Studio", Standard tier) while excluding "Vertex AI or other Google Cloud
+  products". The host now infers the `ai` kind and is claimed by `ai-vrp`; Vertex
+  (`*-aiplatform.googleapis.com`) still routes to `google-cloud`, pinned in both
+  directions by `tests/test_vrp.py`. The AI/Cloud split is by the *product* the
+  policy names, not by the `googleapis.com` domain.
+- A VRP policy snapshot claimed **readable rule text** over a page that carries
+  none. `PolicySnapshot.substantive` counted rule words over the *raw bytes*, so a
+  client-rendered shell scored as a rules document on its own `meta description`
+  ("including what's in scope and potential reward amounts") and its `<title>`
+  ("Vulnerability Reward Program Rules"). Measured 2027-01-02: all nine official
+  Google VRP pages fetch as that shell -- 3.7 KB with 58 to 83 characters of
+  visible prose -- and eight of nine were reported substantive, the ninth only by
+  accident. A routing therefore printed `authorized: True` with `rule text
+  present: yes` over a document nobody could read a rule in. The check now asks
+  the question of the **visible prose** (`html.parser`, with bounds measured
+  across those nine pages), and `verify_reference` **recomputes** it from the
+  stored text instead of trusting the stored boolean, so a snapshot written by an
+  older build (or edited to claim it) cannot certify readability. Acceptance bar:
+  `tests/test_vrp.py`; see `docs/VRP.md`.
 - A payable **callback** received no ether: a re-entered payable operation credited
   its ledger while the frame carried no `__value__`, so a *guarded* bank (claim
   debits then pays; deposit is payable) read as an unbacked claim and its guarded

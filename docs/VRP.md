@@ -40,9 +40,22 @@ stays verifiable after a later fetch of the same program — a policy page chang
 over time, and the reference names *one* snapshot of it, not "the rules".
 
 A snapshot also records whether it is **substantive** (it contains rule text and
-is not only a client-rendered shell). A verification that proves integrity but
-carries no readable rule says so: `rule text present: no - the page may be
-client-rendered`. Proving you hold a document is not the same as having read it.
+is not only a client-rendered shell). The question is asked of the **visible
+prose**, never of the raw bytes: the title, the `meta description` and the
+navigation are markup, and a page whose description happens to use the words a
+rule uses has not thereby published a rule. A verification that proves integrity
+but carries no readable rule says so: `rule text present: no - the page may be
+client-rendered; read the rules in a browser`. Proving you hold a document is not
+the same as having read it.
+
+The flag is recomputed from the stored text on every verification rather than read
+from the stored boolean, so a snapshot written by an older build — or edited to
+claim it — cannot certify readable rules over a page that has none. Measured
+2027-01-02: **all nine** official Google VRP pages fetch as this shell shape
+(58–83 characters of visible prose, 1.6–2.2 % of the document), so for every
+program the rules must be read in a browser before a routing is acted on.
+`tests/test_vrp.py` pins both directions: a rendered shell is not substantive, and
+a prose rules document is.
 
 Every program names its **own** official document. Nine programs sharing one URL
 is a claim about a page, not a citation, and `tests/test_vrp.py` fails if two
@@ -60,10 +73,18 @@ programs ever share a URL again.
 | `google-oss` | Google open source (`github.com/google/*`, `*.googlesource.com`) |
 | `alphabet` | Google and Alphabet web surfaces |
 | `mobile-vrp` | first-party mobile apps |
-| `ai-vrp` | Google AI surfaces |
+| `ai-vrp` | Google AI surfaces, incl. the Gemini API / AI Studio host (`generativelanguage.googleapis.com`) |
 
 Each row carries its `policy_url`, the asset patterns it covers, the proof bar a
 report must meet, and its exclusions.
+
+The AI VRP and the Cloud VRP are separated by the products they name, not by the
+`googleapis.com` domain: the AI program's own tiers table puts AI Studio in scope
+and excludes "Vertex AI or other Google Cloud products", so the Gemini API host
+(`generativelanguage.googleapis.com`) routes to `ai-vrp` while Vertex
+(`*-aiplatform.googleapis.com`) stays on `google-cloud`. Routing the Gemini API
+host to `google-cloud` handed an operator the wrong scope, exclusions and reward
+table; `tests/test_vrp.py` pins both directions.
 
 ## The two load-bearing rules
 
