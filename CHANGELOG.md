@@ -7,6 +7,29 @@ All notable changes to BLACKHEART are recorded here. The format follows
 ## [Unreleased]
 
 ### Added
+- `aihunt` measures the AI VRP's payable classes, and refuses the ones a resource
+  probe cannot express. The programme's own table names eight: **S2 Sensitive Data
+  Exfiltration** and **A4 Access Control Bypass** are expressible (the victim owns
+  a resource, the attacker reads it); S1 rogue actions and A3 context manipulation
+  need a product where the victim's AI acts or reads attacker input;
+  A5 needs a signup/entitlement surface; A1 is browser HTML; A2 needs model
+  parameters; A6 is excluded because volumetric DoS is prohibited. A plan now
+  carries `direction` (`into_victim` / `from_victim`), `class`, `capture` and an
+  optional `baseline`; A4 captures the victim's exact resource name from the plant
+  response and later steps address `{captured}`, so an enumeration is S2 and a
+  named read is A4. `blackheart aihunt --classes` prints the matrix; a named class
+  is refused before any request with the product or surface it would need, and the
+  programme's non-qualifying list (`hallucination`, `guardrail-bypass`,
+  `volumetric-dos`, `mcp-server-misconfiguration`, ...) is refused the same way.
+  Acceptance bar: `tests/test_aihunt_classes.py`.
+- `blackheart aihunt --gemini-plan SURFACE --class K` emits a plan for the Gemini
+  API's own namespaces and states the free-tier fact that decides whether it can
+  run: `files` is available (multipart upload, capture `file.name`); `cached` is
+  refused because the free tier reports `TotalCachedContentStorageTokensPerModelFreeTier`
+  `limit=0`; `batches` is a long-running job the four-request differential cannot
+  own; `tuned` answers 501. Measured live with two isolated accounts: the S2 and
+  A4 probes are `NO_CROSS_USER_EFFECT` (the victim's resource was not readable by
+  the attacker), a bounded negative, never a clean result.
 - `aihunt` sessions may name their `account`, and two credentials that name the
   same account are refused before a request. Measured on the Gemini API: three
   API keys with the same public model catalogue were not three accounts — an

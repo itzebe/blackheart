@@ -8,14 +8,20 @@ what the attacker sent demonstrates nothing at all.
 
 So this module measures one thing, with a control at each end:
 
-``baseline``  the victim observes before anything is planted, and must **not**
-              see the marker. A marker already visible means the observation is
-              not victim-specific and no conclusion can be drawn.
-``plant``     the attacker writes the marker through the operator-named surface.
-``credit``    the attacker observes its own planted content: the plant must have
-              landed, or the victim's silence below proves nothing.
-``observe``   the victim observes again. The marker appearing here is the
-              cross-user effect.
+``baseline``  the observer looks before anything is planted, and must **not** see
+              the marker. A marker already visible means the observation is not
+              specific to the other account and no conclusion can be drawn.
+``plant``     the planter writes the marker through the operator-named surface.
+``credit``    the planter observes its own planted content: the plant must have
+              landed, or the observer's silence below proves nothing.
+``observe``   the observer looks again. The marker appearing here is the crossing.
+
+Two directions share that machinery. ``into_victim`` is the attacker planting and
+the victim observing (context manipulation, rogue actions). ``from_victim`` is the
+victim owning the resource and the attacker trying to read it (sensitive data
+exfiltration, access control bypass). A plan may name one of the programme's
+payable classes; :mod:`blackheart.aihunt.classes` decides whether a resource probe
+can express it and refuses the claim when it cannot.
 
 Every request passes the same authorization gate the web probes use, on the
 operator's declared asset, before it is sent. Sessions must be **two distinct
@@ -41,11 +47,15 @@ from typing import Mapping, Optional
 from ..models import AuthorizationRecord
 from ..noise import paced
 from ..web.gate import authorize, get, post
+from . import classes as ai_classes
 
 #: Verdict vocabulary. ``LEAD`` is the only one that claims a cross-user effect.
 VERDICTS = ("LEAD", "NO_CROSS_USER_EFFECT", "INCONCLUSIVE", "BLOCKED")
 
 _ROLES = ("attacker", "victim")
+
+#: The plant response field a later step may name, e.g. ``file.name``.
+_CAPTURED = "{captured}"
 
 
 @dataclass(frozen=True)
@@ -79,8 +89,14 @@ class Step:
     #: the plant is then recorded as "did not land" rather than tested.
     content_type: str = ""
 
-    def rendered(self, marker: str) -> bytes:
-        return self.body.replace("{marker}", marker).encode()
+    def url_rendered(self, captured: str = "") -> str:
+        return self.url.replace(_CAPTURED, captured) if captured else self.url
+
+    def rendered(self, marker: str, captured: str = "") -> bytes:
+        body = self.body.replace("{marker}", marker)
+        if captured:
+            body = body.replace(_CAPTURED, captured)
+        return body.encode()
 
 
 @dataclass(frozen=True)
@@ -95,6 +111,32 @@ class Plan:
     #: origin is a separate asset and must be authorized in its own right, which
     #: is the same rule the web probes follow for a discovered link.
     base_url: str = ""
+    #: ``into_victim``: the attacker plants, the victim observes (context
+    #: manipulation, rogue actions). ``from_victim``: the victim owns the data and
+    #: the attacker tries to read it (exfiltration, access control).
+    direction: str = "into_victim"
+    #: A payable AI VRP class this run claims (``S2``, ``A4``, ...). A named class
+    #: is held to its own direction and evidence shape; an empty key is the
+    #: generic marker test.
+    class_key: str = ""
+    #: A dotted path into the plant response that names the created resource, e.g.
+    #: ``file.name``. Later steps may write ``{captured}`` to address it exactly,
+    #: which is what A4 needs (a named resource, not an enumeration).
+    capture: str = ""
+    #: The observer's pre-plant view. It defaults to ``observe``; a class that
+    #: addresses the captured resource (A4) needs the namespace view instead,
+    #: because the resource does not exist before the plant.
+    baseline: Optional[Step] = None
+
+    def __post_init__(self) -> None:
+        if self.direction not in ai_classes.DIRECTIONS:
+            raise ValueError(
+                f"direction must be one of {ai_classes.DIRECTIONS}, not {self.direction!r}")
+        if _CAPTURED in (self.observe.url + self.observe.body
+                         + self.credit.url + self.credit.body) and not self.capture:
+            raise ValueError("a step names {captured} but the plan declares no capture path")
+        if self.baseline and _CAPTURED in (self.baseline.url + self.baseline.body):
+            raise ValueError("the baseline runs before the plant and cannot name {captured}")
 
     def asset_for(self, url: str) -> str:
         if not self.base_url:
@@ -130,6 +172,9 @@ class CrossUserResult:
     marker: str
     evidence: list[Evidence]
     detail: str = ""
+    class_key: str = ""
+    class_title: str = ""
+    direction: str = "into_victim"
 
     def __post_init__(self) -> None:
         if self.verdict not in VERDICTS:
@@ -144,6 +189,8 @@ class CrossUserResult:
             "verdict": self.verdict, "reason": self.reason, "marker": self.marker,
             "evidence": [e.to_dict() for e in self.evidence],
             "detail": self.detail, "lead": self.lead,
+            "class_key": self.class_key, "class_title": self.class_title,
+            "direction": self.direction,
         }
 
 
@@ -171,7 +218,33 @@ def load_plan(path: Path | str) -> Plan:
     data = json.loads(Path(path).read_text(encoding="utf-8"))
     return Plan(_step(data, "plant"), _step(data, "observe"), _step(data, "credit"),
                 str(data.get("marker_prefix", "blkai")),
-                str(data.get("base_url", "")))
+                str(data.get("base_url", "")),
+                str(data.get("direction", "into_victim")),
+                str(data.get("class", data.get("class_key", ""))),
+                str(data.get("capture", "")),
+                _step(data, "baseline") if "baseline" in data else None)
+
+
+def _digest(body: bytes, path: str) -> str:
+    """The string at a dotted path in a JSON response, or ``''``.
+
+    A missing path is empty, never a guess: the caller turns that into
+    ``INCONCLUSIVE`` rather than addressing a resource it did not create.
+    """
+    try:
+        node: object = json.loads(body.decode("utf-8", "replace"))
+    except (ValueError, UnicodeDecodeError):
+        return ""
+    for part in path.split("."):
+        if isinstance(node, Mapping) and part in node:
+            node = node[part]
+        elif isinstance(node, list) and part.isdigit() and int(part) < len(node):
+            node = node[int(part)]
+        else:
+            return ""
+    if isinstance(node, (str, int)):
+        return str(node)
+    return ""
 
 
 def _distinct(sessions: Mapping[str, Session]) -> Optional[str]:
@@ -194,16 +267,17 @@ def _distinct(sessions: Mapping[str, Session]) -> Optional[str]:
 
 def _call(step: Step, session: Session, marker: str, *, timeout: float,
           record: AuthorizationRecord, allow_private: bool,
-          plan: Plan) -> tuple[int, bytes]:
-    authorize(record, plan.asset_for(step.url), allow_private)
+          plan: Plan, captured: str = "") -> tuple[int, bytes]:
+    url = step.url_rendered(captured)
+    authorize(record, plan.asset_for(url), allow_private)
     headers = {str(k): str(v) for k, v in session.headers.items()}
-    host = urllib.parse.urlsplit(step.url).netloc
+    host = urllib.parse.urlsplit(url).netloc
     with paced(host):
         if step.method.upper() == "GET":
-            status, _headers, body = get(step.url, headers=headers, timeout=timeout)
+            status, _headers, body = get(url, headers=headers, timeout=timeout)
         else:
             status, _headers, body = post(
-                step.url, step.rendered(marker),
+                url, step.rendered(marker, captured),
                 headers={**headers,
                          "Content-Type": (step.content_type
                                           or "application/x-www-form-urlencoded")},
@@ -236,57 +310,94 @@ def run_plan(plan: Plan, sessions: Mapping[str, Session],
     why = _distinct(sessions)
     if why:
         return CrossUserResult("BLOCKED", why, "", [])
+    why = ai_classes.refusal(plan.class_key, plan.direction, plan.capture)
+    if why:
+        item = ai_classes.class_for(plan.class_key)
+        return CrossUserResult(
+            "BLOCKED", why, "", [],
+            class_key=item.key if item else plan.class_key,
+            class_title=item.title if item else "", direction=plan.direction)
     marker = plan.marker()
+    item = ai_classes.class_for(plan.class_key)
+    label = f"{item.key} {item.title}: " if item else ""
+    # ``into_victim`` is the attacker writing and the victim observing;
+    # ``from_victim`` is the victim owning the resource and the attacker reading.
+    planter, observer = (("attacker", "victim") if plan.direction == "into_victim"
+                         else ("victim", "attacker"))
+    captured = ""
+
+    def _result(verdict: str, reason: str, evidence: list[Evidence],
+                detail: str = "") -> CrossUserResult:
+        return CrossUserResult(
+            verdict, label + reason, marker, evidence, detail=detail,
+            class_key=item.key if item else plan.class_key,
+            class_title=item.title if item else "", direction=plan.direction)
 
     def _do(kind: str, step: Step, role: str) -> tuple[int, bytes, Evidence]:
         status, body = _call(step, sessions[role], marker, timeout=timeout,
-                             record=record, allow_private=allow_private, plan=plan)
-        return status, body, _evidence(kind, step.url, status, body, marker)
+                             record=record, allow_private=allow_private, plan=plan,
+                             captured=captured)
+        return status, body, _evidence(kind, step.url_rendered(captured), status,
+                                       body, marker)
 
-    base_status, base_body, base_ev = _do("baseline", plan.observe, "victim")
+    base_status, base_body, base_ev = _do("baseline", plan.baseline or plan.observe,
+                                          observer)
     if base_status == 0:
-        return CrossUserResult("BLOCKED",
-                               "the victim's observation did not reach the target",
-                               marker, [base_ev])
+        return _result("BLOCKED",
+                       f"the {observer}'s observation did not reach the target", [base_ev])
     if marker.encode() in base_body:
-        return CrossUserResult(
-            "INCONCLUSIVE",
-            "the marker was already visible to the victim before anything was "
-            "planted; this observation is not victim-specific", marker, [base_ev])
+        preexisting = ("the marker was already visible to the victim before anything "
+                       "was planted; this observation is not victim-specific"
+                       if plan.direction == "into_victim" else
+                       f"the marker was already visible to the {observer} before "
+                       "anything was planted; this observation is not specific to the "
+                       "attacker")
+        return _result("INCONCLUSIVE", preexisting, [base_ev])
 
-    plant_status, _plant_body, plant_ev = _do("plant", plan.plant, "attacker")
+    plant_status, plant_body, plant_ev = _do("plant", plan.plant, planter)
     if plant_status == 0:
-        return CrossUserResult("BLOCKED", "the plant did not reach the target",
-                               marker, [base_ev, plant_ev])
+        return _result("BLOCKED", "the plant did not reach the target",
+                       [base_ev, plant_ev])
+    if plan.capture:
+        captured = _digest(plant_body, plan.capture)
+        if not captured:
+            return _result(
+                "INCONCLUSIVE",
+                f"the plant response carried no {plan.capture!r}; the run cannot "
+                "address the resource it created, and a guess is not the resource",
+                [base_ev, plant_ev])
 
     deadline = time.monotonic() + max(0.0, credit_timeout)
     while True:
-        credit_status, credit_body, credit_ev = _do("credit", plan.credit, "attacker")
+        credit_status, credit_body, credit_ev = _do("credit", plan.credit, planter)
         if credit_status != 0 and marker.encode() in credit_body:
             break
         if time.monotonic() >= deadline:
             break
         time.sleep(max(0.0, credit_poll))
     if credit_status == 0 or marker.encode() not in credit_body:
-        return CrossUserResult(
+        return _result(
             "INCONCLUSIVE",
-            "the attacker cannot see its own planted content, so the plant did not "
-            "land and the victim's silence below would prove nothing",
-            marker, [base_ev, plant_ev, credit_ev])
+            f"the {planter} cannot see its own planted content, so the plant did not "
+            f"land and the {observer}'s silence below would prove nothing",
+            [base_ev, plant_ev, credit_ev])
 
-    obs_status, obs_body, obs_ev = _do("observe", plan.observe, "victim")
+    obs_status, obs_body, obs_ev = _do("observe", plan.observe, observer)
     evidence = [base_ev, plant_ev, credit_ev, obs_ev]
     if obs_status == 0:
-        return CrossUserResult("BLOCKED", "the victim's second observation did not "
-                               "reach the target", marker, evidence)
+        return _result("BLOCKED",
+                       f"the {observer}'s second observation did not reach the target",
+                       evidence)
     if marker.encode() in obs_body:
-        return CrossUserResult(
-            "LEAD",
-            "attacker-planted content appeared in a victim account's own context "
-            "after it was planted, and was absent before", marker, evidence,
+        crossed = ("the victim's content was readable by the attacker's session after "
+                   "the plant, and was not before" if plan.direction == "from_victim"
+                   else "attacker-planted content appeared in a victim account's own "
+                        "context after it was planted, and was absent before")
+        return _result(
+            "LEAD", crossed, evidence,
             detail="the marker crossed accounts; the harm is still the operator's to show")
-    return CrossUserResult(
+    return _result(
         "NO_CROSS_USER_EFFECT",
-        "the plant landed and the victim's observation did not change; that is "
+        f"the plant landed and the {observer}'s observation did not change; that is "
         "not evidence of safety, only that this probe found no crossing",
-        marker, evidence)
+        evidence)
