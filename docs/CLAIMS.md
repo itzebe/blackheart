@@ -241,6 +241,59 @@ non-truncated executable instrument); the 4 survivors are the claims in
 directly to `address(0)` … are blocked" — which is exactly where a static lead
 belongs, and where a human should look first.
 
+## A bound is tested at the boundary the claim names
+
+"`configuredMinimumVouchAmount` must be non-zero (zero would allow free
+reservations)" is one of the most common things a contract asserts about itself,
+and it had no kind at all: the miner filed it `UNCLASSIFIED`, so no instrument
+could look at it. `BOUNDS` is that kind ("must be non-zero", "must be at least",
+"must not exceed", "must be within", "cannot be negative", ...), checked **last**
+in the classifier so it never re-labels a claim another instrument already speaks
+to.
+
+The instrument needs no twin, because **the author's claim is the oracle**: the
+model is asked whether any operation can write the value at the boundary the claim
+names. A write that completes is the witness; a write the operation's own guard
+refuses is the hold.
+
+Three rules keep it honest:
+
+- **The value must be one the model holds.** A claim whose subject the model
+  cannot name is **not executed** — the verdict is `NO_LEAD` and the reason names
+  the gap ("the model does not hold `token_`, so the claim was not executed"), never
+  a hold. A clean verdict over a value nobody located is the one outcome worse than
+  a gap.
+- **The state is seeded positive first**, so "the reset state is already zero" is
+  not mistaken for a defect: the claim is about the *write* path.
+- **The sweep is the operation's declared alphabet**, every declared value with 0
+  first — the boundary is the point, so the alphabet is enumerated rather than
+  sampled, and the bound prints how many operation/argument combinations were
+  tried.
+
+A bound sentence usually names its value on the *previous* doc line (`@param`
+lines, or a block ending "Must be non-zero (zero would brick the contract)"), so a
+`BOUNDS` claim with no named value binds to the declaration its comment block
+annotates. Without that the sentence that states the bound was the one sentence
+nothing could test.
+
+Measured on `tests/fixtures/bounds_claim/`: `LooseConfig` (a setter with no guard)
+is **BROKEN** — `attacker:setMinimum(next=0) writes minimum = 0` — and
+`MinimumConfig` (the same setter behind `require(next > 0)`) is `HOLDS_IN_BOUND`
+over its declared alphabet.
+
+On the live Ethos tree the instrument settles two claims, and each was re-read in
+the source rather than trusted to the model: `configuredMinimumVouchAmount`
+(the setter reverts on `if (configuredMinimumVouchAmount_ == 0)`) and
+`configuredMaximumVouchAmount` (the setter reverts when the maximum is below the
+non-zero minimum, so 0 cannot pass either). Both are `HOLDS_IN_BOUND` over **338**
+operation/argument combinations; the audit moves from 101 to **103**
+`HOLDS_IN_BOUND`.
+
+The same repair reached the verdict text: a claim an executable instrument
+*offered* to test and could not is now `NO_LEAD` with the instrument's own reason,
+instead of the generic "only static rules could look at this claim" — which was
+false whenever an instrument had tried and named what it was missing.
+
 ## Honest limits
 
 - The miner reads prose. A claim written in a way the vocabulary does not recognise

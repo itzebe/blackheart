@@ -45,6 +45,7 @@ CLAIM_KINDS = (
     "ROUNDING",        # the conversion rounds in the protocol's favour
     "ORDERING",        # order of calls does not matter / cannot be front-run
     "UNIQUENESS",      # one handle, one owner / no duplicate binding
+    "BOUNDS",          # a value must stay inside a stated bound
     "UPGRADE",         # the implementation cannot change / only the owner upgrades
     "UNCLASSIFIED",
 )
@@ -67,6 +68,27 @@ _UNIQUE = ("unique", "duplicate", "one-to-one", "replay", "nonce", "reuse")
 _UPGRADE = ("upgrade", "implementation", "proxy", "delegatecall", "beacon")
 _REENTRY = ("reenter", "re-enter", "reentr", "re-entr", "recursi",
             "re-cursi", "callbak", "call-bak")
+#: A bound on a value: "must be non-zero", "must be at least X".
+_BOUNDS = ("non-zero", "nonzero", "non zero", "must not be zero",
+           "cannot be zero", "can never be zero", "never be zero",
+           "must be positive", "cannot be negative", "must be at least",
+           "must be greater than", "must be no less than", "must exceed",
+           "must be at most", "must not exceed", "must be less than",
+           "must be within", "must be >= ", "must be > ", "must be <= ",
+           "must be < ", "must be >=", "must be >")
+#: An identifier that names a declared value, not a prose word: a backticked token
+#: or a camel/snake name. `minimum` in prose is not a slot; `minimumAmount` is.
+_SLOT = re.compile(r"`([A-Za-z_][A-Za-z0-9_]*)`|(?<![\w.])([a-z][a-z0-9]*[A-Z][A-Za-z0-9_]*|[a-z][a-z0-9]*_[A-Za-z0-9_]+)")
+
+
+def _slot_subject(sentence: str) -> tuple[str, ...]:
+    """The value a bound is stated about, as the source spells it."""
+    found: list[str] = []
+    for match in _SLOT.finditer(sentence):
+        token = match.group(1) or match.group(2) or ""
+        if token and token not in found:
+            found.append(token)
+    return tuple(found[:3])
 
 _SENTENCE = re.compile(r"[^.!?\n]{12,400}[.!?]?")
 _COMMENT = re.compile(r"^\s*(?:///|//!|//|#|\*|/\*\*?)")
@@ -117,6 +139,11 @@ def _kind_of(sentence: str) -> tuple[str, tuple[str, ...]]:
         return "CONSERVATION", subject
     if any(word in low for word in _AUTHORITY):
         return "AUTHORIZATION", subject
+    # A bound is checked last, so it never re-labels a claim another instrument
+    # already speaks to. `minimumAmount must be non-zero` is a statement about a
+    # value, and the value it names is the subject.
+    if any(phrase in low for phrase in _BOUNDS):
+        return "BOUNDS", _slot_subject(sentence)
     return "UNCLASSIFIED", subject
 
 
@@ -130,14 +157,35 @@ def _is_claim(sentence: str) -> bool:
     return any(modal in low for modal in MODALS)
 
 
+_DECLARED = re.compile(
+    r"^\s*(?:uint\d*|int\d*|address|bool|bytes\d*|string)\s+"
+    r"(?:public\s+|internal\s+|private\s+)?(?:immutable\s+|constant\s+)?"
+    r"([A-Za-z_][A-Za-z0-9_]*)")
+
+
+def _annotated_value(source: str, end_line: int) -> str:
+    """The value a doc block annotates: the declaration on the next code line."""
+    lines = source.splitlines()
+    for number in range(end_line, min(end_line + 3, len(lines))):
+        match = _DECLARED.match(lines[number])
+        if match:
+            return match.group(1)
+    return ""
+
+
 def _claims_from_text(text: str, *, file: str, first_line: int,
-                      source: str) -> list[Claim]:
+                      source: str, annotated: str = "") -> list[Claim]:
     claims: list[Claim] = []
     for match in _SENTENCE.finditer(text):
         sentence = match.group(0)
         if not _is_claim(sentence):
             continue
         kind, subject = _kind_of(sentence)
+        if kind == "BOUNDS" and not subject and annotated:
+            # `Must be non-zero (zero would brick the contract).` names no value;
+            # the value is the one the block annotates. Without this the claim is
+            # untestable on the very sentence that states the bound.
+            subject = (annotated,)
         line = first_line + text[:match.start()].count("\n")
         claims.append(Claim(text=" ".join(sentence.split()), file=file, line=line,
                             kind=kind, subject=subject, quote=sentence.strip(),
@@ -156,10 +204,10 @@ def _comment_blocks(source: str) -> Iterable[tuple[str, int]]:
             run.append(_COMMENT.sub("", line).strip())
         else:
             if run:
-                yield " ".join(part for part in run if part), start
+                yield " ".join(part for part in run if part), start, number - 1
                 run = []
     if run:
-        yield " ".join(part for part in run if part), start
+        yield " ".join(part for part in run if part), start, len(source.splitlines())
 
 
 _SOURCE_SUFFIXES = (".sol", ".vy", ".rs", ".go", ".move", ".cairo", ".js", ".ts")
@@ -196,9 +244,10 @@ def extract_claims(root: str | Path, *, docs: Iterable[str | Path] = ()
             claims.extend(_claims_from_text(text, file=relative, first_line=1,
                                             source="docs"))
             continue
-        for block, start in _comment_blocks(text):
+        for block, start, end in _comment_blocks(text):
             claims.extend(_claims_from_text(block, file=relative, first_line=start,
-                                            source="code"))
+                                            source="code",
+                                            annotated=_annotated_value(text, end)))
     for extra in docs:
         path = Path(extra)
         if not path.is_file():

@@ -109,6 +109,13 @@ def adapt(claim: Claim, *, models: dict[str, Any], stack: Iterable[str] = ()
                 False,
                 f"the model derives no {'/'.join(families)} invariant on this tree"))
 
+    if claim.kind == "BOUNDS" and models:
+        instruments.append(Instrument(
+            "bounds",
+            "the claim states a bound on a value; the model's own parameter "
+            "sweep writes that value at the boundary, and the operation either "
+            "refuses it or lets it through", True))
+
     if claim.kind in {"AUTHORIZATION", "UPGRADE"} and models:
         instruments.append(Instrument(
             "custody",

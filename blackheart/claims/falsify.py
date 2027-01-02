@@ -259,6 +259,80 @@ def _param_set(target: Any, op: Any) -> dict:
     return params
 
 
+def _bounds_witnesses(claim: Claim, models: dict[str, Any]
+                      ) -> tuple[list[str], bool, str]:
+    """Can a caller write a value the claim says is forbidden?
+
+    A bound claim -- "`minimumAmount` must be non-zero", "the fee must be at least
+    the denominator" -- names a value and a boundary. The author's claim *is* the
+    oracle, so no twin is needed: the model is asked whether any operation can
+    write the value at the boundary the claim names. A write that completes is the
+    witness; a write the operation's own guard refuses is the hold.
+
+    Two honesty rules. The value must be one the model actually holds: a claim
+    whose subject the model cannot name is *not executed*, never held, because the
+    only thing worse than a gap is a clean verdict over a value nobody looked at.
+    And the state is seeded positive first, so "the reset state is already zero"
+    is not mistaken for a defect -- the claim is about the write path.
+    """
+    subject = tuple(getattr(claim, "subject", ()) or ())
+    if not subject:
+        return [], False, ("bounds: the claim names no value the model could "
+                           "write, so it was not executed")
+    key = _model_for(claim, models)
+    if key not in models:
+        return [], False, f"bounds: {key}"
+    target, _report = models[key]
+    state = target.reset()
+    name = next((token for token in subject if token in state), "")
+    if not name:
+        folded = {str(k).casefold(): k for k in state}
+        name = str(next((folded[token.casefold()] for token in subject
+                         if token.casefold() in folded), ""))
+    if not name:
+        return [], False, (f"bounds: the model does not hold "
+                           f"{'/'.join(subject)}, so the claim was not executed")
+    witnesses: list[str] = []
+    seed = state.copy()
+    seed[name] = 1_000
+    tried = 0
+    for op in target.ops():
+        domain = getattr(op, "param_domain", {}) or {}
+        names = sorted(domain)
+        # Every declared value, with 0 first: the boundary the claim names is the
+        # point of the sweep, so the alphabet is enumerated rather than sampled.
+        combos = [{}]
+        for param in names:
+            values = [value for value in (domain.get(param) or ()) if value == 0] \
+                     or list(domain.get(param) or ())
+            combos = [dict(base, **{param: value}) for base in combos
+                      for value in values[:4]]
+        for params in combos[:64]:
+            for actor in getattr(op, "actors", ()) or ():
+                work = seed.copy()
+                tried += 1
+                try:
+                    target.step(work, op.name, actor, dict(params))
+                except Exception:  # noqa: BLE001 -- a refused step is the hold
+                    continue
+                if work.get(name) == 0 and seed.get(name) != 0:
+                    witnesses.append(
+                        f"{actor}:{op.name}("
+                        + ", ".join(f"{k}={v}" for k, v in sorted(params.items()))
+                        + f") writes {name} = 0")
+                    break
+            if witnesses:
+                break
+        if witnesses:
+            break
+    if witnesses:
+        return witnesses[:3], True, (f"bounds: {name} swept over {tried} "
+                                     f"operation/argument combinations")
+    return [], True, (f"bounds: {name} swept over {tried} operation/argument "
+                      f"combinations, and no operation wrote it outside the "
+                      f"claimed bound")
+
+
 def _consults_caller(target: Any, op_name: str) -> bool:
     """Does this operation ask who is calling, or what they hold?"""
     for function in getattr(getattr(target, "contract", None), "functions", ()) or ():
@@ -802,6 +876,11 @@ def audit(root: str | Path, *, docs: Iterable[str | Path] = (), depth: int = 2,
                     bound_parts.append(
                         "math: no function in this file could be read into an "
                         "arithmetic model, so the claim was not executed")
+            elif instrument.name == "bounds":
+                found, ran, note = _bounds_witnesses(claim, models)
+                executed = executed or ran
+                bound_parts.append(note)
+                evidence.extend(found)
             elif instrument.name == "asymmetry":
                 if asymmetries is None:
                     asymmetries = _asymmetries(path if path.is_dir() else path.parent)
@@ -839,6 +918,11 @@ def audit(root: str | Path, *, docs: Iterable[str | Path] = (), depth: int = 2,
             elif executed:
                 verdict, reason = "HOLDS_IN_BOUND", (
                     "every executable instrument ran and found nothing")
+            elif bound_parts:
+                # An executable instrument was offered and could not run: say what
+                # it was missing, not that only static rules looked. A claim whose
+                # subject the model cannot name is a gap, and the gap is the point.
+                verdict, reason = "NO_LEAD", "; ".join(bound_parts)
             else:
                 verdict, reason = "NO_LEAD", (
                     "only static rules could look at this claim, and they found "

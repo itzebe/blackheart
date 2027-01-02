@@ -379,3 +379,63 @@ def test_a_lead_in_another_file_does_not_make_every_claim_a_suspect():
     assert only.verdict != "SUSPECT", only.reason
     tree_notes = [n for n in result.notes if "tree-level leads" in n]
     assert tree_notes and "Mint.sol" in tree_notes[0]
+
+
+def test_a_bound_the_code_does_not_enforce_is_broken_with_a_witness():
+    """`minimum` must be non-zero" is falsified by a setter that writes zero.
+
+    The author's claim is the oracle: no twin is needed. The model is asked
+    whether any operation writes the value at the boundary the claim names, and
+    the witness names the operation and the argument.
+    """
+    from blackheart.claims.falsify import audit
+
+    result = audit(FIXTURES.parent / "bounds_claim")
+    by_file = {v.claim.file.rsplit("/", 1)[-1]: v for v in result.verdicts}
+    loose = by_file["LooseConfig.sol"]
+    assert loose.claim.kind == "BOUNDS", loose.claim
+    assert loose.verdict == "BROKEN", loose.reason
+    assert any("setMinimum" in item and "= 0" in item for item in loose.evidence)
+
+
+def test_a_bound_the_code_enforces_holds_and_names_its_sweep():
+    from blackheart.claims.falsify import audit
+
+    result = audit(FIXTURES.parent / "bounds_claim")
+    by_file = {v.claim.file.rsplit("/", 1)[-1]: v for v in result.verdicts}
+    guarded = by_file["MinimumConfig.sol"]
+    assert guarded.verdict == "HOLDS_IN_BOUND", guarded.reason
+    assert "swept over" in guarded.bound
+
+
+def test_a_bound_naming_no_value_the_model_holds_is_not_executed():
+    """A claim about a value nobody can locate is not a hold."""
+    from blackheart.claims.extract import Claim
+    from blackheart.claims.falsify import _bounds_witnesses, _models
+
+    models, _stack, _notes = _models(FIXTURES.parent / "bounds_claim")
+    prose = Claim(text="the supply must be non-zero", file="LooseConfig.sol",
+                  line=1, kind="BOUNDS", subject=())
+    witnesses, executed, note = _bounds_witnesses(prose, models)
+    assert witnesses == [] and executed is False
+    assert "not executed" in note
+
+    missing = Claim(text="`ghostValue` must be non-zero", file="LooseConfig.sol",
+                    line=1, kind="BOUNDS", subject=("ghostValue",))
+    witnesses, executed, note = _bounds_witnesses(missing, models)
+    assert witnesses == [] and executed is False
+    assert "does not hold" in note
+
+
+def test_a_bound_with_no_named_value_binds_to_the_declaration_it_annotates():
+    """`Must be non-zero (zero would brick the contract).` names no value.
+
+    The value is the one the doc block annotates, so the claim is testable
+    instead of untestable on the very sentence that states the bound.
+    """
+    from blackheart.claims.extract import extract_claims
+
+    claims = [c for c in extract_claims(FIXTURES.parent / "bounds_claim")
+              if c.kind == "BOUNDS"]
+    assert claims
+    assert all(c.subject for c in claims), [c.text for c in claims if not c.subject]
