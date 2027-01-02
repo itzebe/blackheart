@@ -140,6 +140,15 @@ excluded by a rule, not by omission, and the list is code
 | `scan` | rule flags over text carry no model: nothing is falsified and nothing can be priced |
 | `coverage` | the attack-class ledger declares which models exist; it does not run one |
 | `taxonomy` | the same ledger, counted |
+| `aihunt` | needs two credentials, an operator plan and an authorization record; it is the instrument for the live AI classes, not a bounded model search |
+
+**A live target is handed to the instrument, not guessed at.** `brain think`
+on an `http(s)://` source returns `BLOCKED` with the exact `aihunt` command,
+because a live product has no source model and the payable AI classes are
+cross-user. The instrument records every run in the same `OutcomeLedger`
+(`live:<host>:<class>`), so the brain learns what it is worth on that surface,
+and a lead goes on to `aihunt --candidate`, which hands it to
+`bounty gate`.
 
 `tests/test_brain.py` fails if an option and an exclusion ever overlap, if an
 engine is silently in neither list, or if this table drifts from the code.

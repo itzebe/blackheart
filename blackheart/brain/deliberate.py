@@ -197,6 +197,24 @@ def think(source: str, *, contract: str = "", budget: int = 5, depth: int = 3,
     """
     result = BrainResult(source=source)
     led = ledger or OutcomeLedger()
+    if _is_live_url(source):
+        # A live product has no source model to believe. The brain does not
+        # pretend otherwise: it hands the target to the cross-user instrument,
+        # which is the one that can measure a product's accounts.
+        result.status = "BLOCKED"
+        result.trace.append("a live HTTP product has no source model; the "
+                            "cross-user instrument measures it instead")
+        result.residual = residual_for_status("BLOCKED").to_dict()
+        result.next_action = {
+            "command": "blackheart aihunt --classes",
+            "reason": ("the payable AI classes are cross-user, so a live product is "
+                       "measured by aihunt: two accounts, a plan, and the class the "
+                       "plan can express"),
+            "then": ("blackheart aihunt --plan plan.json --sessions sessions.json "
+                     "--authorization record.json --candidate cand.json --policy "
+                     "ai-vrp.json"),
+        }
+        return result
     try:
         from ..ingest.source_model import derive_model_target
 
@@ -335,6 +353,11 @@ def _blocked_by_gate(result: BrainResult, message: str) -> None:
         "command": "blackheart compat detect --root <target>",
         "reason": "identify the stack and verify a tool for it before any "
                   "engine runs (docs/SECURITY_TOOL_COMPATIBILITY.md)"}
+
+
+def _is_live_url(source: str) -> bool:
+    """A URL is a live product, not a tree a source model can be derived from."""
+    return source.strip().lower().startswith(("http://", "https://"))
 
 
 def _resolve(source: str) -> str:

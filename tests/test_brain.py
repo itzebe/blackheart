@@ -192,7 +192,7 @@ def test_every_falsifier_is_an_option_and_every_instrument_is_named() -> None:
                     "formulate", "bmc"}
     assert not (keys & set(NOT_OPTIONS)), "an engine is an option or an exclusion"
     assert set(NOT_OPTIONS) == {"lift", "bugfactory", "apparatus", "scan",
-                               "coverage", "taxonomy"}
+                               "coverage", "taxonomy", "aihunt"}
     doc = (Path(__file__).parent.parent / "docs" / "BRAIN.md").read_text(
         encoding="utf-8")
     for key in sorted(keys | set(NOT_OPTIONS)):
