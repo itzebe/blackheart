@@ -1140,3 +1140,51 @@ def test_a_kind_count_that_does_not_match_the_documents_is_refused(tmp_path):
     with pytest.raises(ValueError, match="kind"):
         preflight("acme", [str(policy)], root=str(tmp_path),
                   kind=["policy", "audit"])
+
+
+def test_a_section_numbered_findings_heading_opens_the_register():
+    """A vendor numbers its sections, and a number is also a list bullet.
+
+    The opener required a line that is not a bullet, so `4. Findings` was
+    swallowed and the whole report read as having no findings -- 17 of 24 real
+    reports contributed nothing for this reason or a sibling of it.
+    """
+    text = (
+        "4. Findings\n"
+        "H01: Misinterpreted total_aum_diff sign in reserves check will allow\n"
+        "manager to bypass reserves threshold and deploy all vault reserves\n"
+        "IMPACT\nLow Medium High\nLIKELIHOOD\nLow Medium High\n"
+        "SEVERITY\nHigh\nSTATUS\nResolved\n"
+    )
+    issues = extract_known_issues(text, kind="audit")
+    assert len(issues) == 1, [i.text for i in issues]
+    assert issues[0].text.startswith("H01"), issues[0].text
+
+
+def test_an_id_at_the_head_of_the_title_needs_no_hyphen():
+    """Adevar Labs writes `H01: Title`; the id pattern demanded a hyphen."""
+    text = (
+        "## Findings\n"
+        "M02: Returns to reserves can be incorrectly blocked\n"
+        "IMPACT\nLow Medium High\nSEVERITY\nMedium\nSTATUS\nResolved\n"
+    )
+    issues = extract_known_issues(text, kind="audit")
+    assert len(issues) == 1, [i.text for i in issues]
+    assert issues[0].text.startswith("M02"), issues[0].text
+
+
+def test_an_id_above_a_wrapped_title_reads_from_its_severity_status_line():
+    """Accretion Labs prints the id alone, the title wrapped, then `LOW ACKNOWLEDGED`."""
+    text = (
+        "Findings\n"
+        "ACC-L6\n"
+        "CPI pipeline reverts cause sustained\n"
+        "user-instruction DoS once the ALT goes stale\n"
+        "LOW ACKNOWLEDGED\n"
+        "Description\n"
+        "modify_market lets an admin replace the table.\n"
+    )
+    issues = extract_known_issues(text, kind="audit")
+    assert len(issues) == 1, [i.text for i in issues]
+    assert issues[0].text.startswith("ACC-L6"), issues[0].text
+    assert "CPI pipeline reverts" in issues[0].text, issues[0].text

@@ -192,6 +192,11 @@ _AUDIT_HEADING = re.compile(
 #: A heading that names a taxonomy, an appendix or a process is not a list of
 #: issues: "A. Vulnerability Categories" describes classes, "Fix Review Results"
 #: reports on fixes, and "Scope" bounds the engagement.
+#: A section number a vendor prints before a heading ("4. Findings"). It is
+#: also what a numbered list item looks like, so it is only consulted where the
+#: heading text itself already reads as an audit's findings section.
+_SECTION_NUMBER = re.compile(r"^\s*\d{1,2}(?:\.\d{1,2})*\.?\s+\S")
+
 _AUDIT_HEADING_REJECT = (
     "categor", "appendix", "methodolog", "taxonomy", "rating", "classification",
     "criteria", "fix review", "recommendation", "timeline", "scope", "about",
@@ -216,6 +221,12 @@ _AUDIT_BRACKET_ENTRY = re.compile(
     r"^\s*\[(?P<id>[CHMLI]-\d+)\]\s*(?P<title>[^\n]{3,160})$")
 #: OtterSec prints the id alone on its line and the severity directly under it.
 _AUDIT_ID_LINE = re.compile(r"^\s*(?P<id>[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)*-\d+)\s*$")
+#: A vendor that writes the id at the head of its title with no hyphen
+#: ("H01: Misinterpreted total_aum_diff sign in reserves check will allow ...").
+#: The title wraps, and the severity is a labelled rating block below it rather
+#: than a word under the heading, so the id is the only reliable marker.
+_AUDIT_ENTRY_ID_PREFIX = re.compile(
+    r"^\s*(?P<id>[CHMLIE]\d{1,3}):\s*(?P<title>\S.+)$")
 #: A line that opens with a severity word is the evidence that the line above it
 #: is a finding rather than an exploit-scenario step.
 _AUDIT_SEVERITY_WORD = re.compile(
@@ -903,10 +914,11 @@ def extract_known_issues(
 
         A finding heading is followed by the severity line an audit prints under
         every title. An exploit scenario is numbered the same way, but its steps
-        are followed by another step. Three further shapes are read because a
+        are followed by another step. Four further shapes are read because a
         real corpus of 24 reports used them and produced nothing: a subsection
         number ("4.1 Title", OffsideLabs), a bracketed audit id ("[M-01] Title",
-        Sec3) and a bare id with the severity under it (OtterSec).
+        Sec3) and an id at the head of the title with no hyphen ("H01: Title",
+        Adevar Labs).
         """
         line = lines[index].strip()
 
@@ -926,6 +938,9 @@ def extract_known_issues(
                 title = _AUDIT_INLINE_SEVERITY.sub(" ", title)
             title = _undouble(title.strip())
             return f"[{bracket.group('id')}]: {title}"
+        prefixed = _AUDIT_ENTRY_ID_PREFIX.match(line)
+        if prefixed is not None:
+            return f"{prefixed.group('id')}: {prefixed.group('title').strip()}"
         bare = _AUDIT_ID_LINE.match(line)
         if bare is not None and severity_follows():
             return bare.group("id")
@@ -970,7 +985,14 @@ def extract_known_issues(
         # ("...de-duplicated first.") is not a heading, and treating it as one
         # opened a section in the middle of a table.
         bullet_match = _BULLET.match(raw)
-        if kind == "audit" and not bullet_match and _opens_audit_findings(stripped):
+        # A vendor numbers its section headings ("4. Findings"), and a number
+        # followed by a space is also what a numbered list item looks like, so
+        # the register was swallowed as a bullet and the whole report read as
+        # having no findings. A section number may only win when the text
+        # already reads as an audit's findings heading.
+        section_numbered = _SECTION_NUMBER.match(stripped) is not None
+        if (kind == "audit" and _opens_audit_findings(stripped.rstrip(":"))
+                and (not bullet_match or section_numbered)):
             flush_entry()
             flush_section()
             section_open = True
