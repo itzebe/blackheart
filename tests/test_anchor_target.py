@@ -1132,3 +1132,45 @@ def test_a_reachable_unbound_account_is_still_reported_beside_a_gated_one(tmp_pa
     assert target is not None
     cert = certify(target, CertifyConfig(max_depth=2))
     assert cert.violations, "the ungated instruction still breaks authorization"
+
+# -- what Anchor validates vs what nothing validates ------------------------- #
+#: `Account<'info, T>` and `InterfaceAccount<'info, T>` are type-checked by
+#: Anchor: the program owner is verified and the data is deserialized, so an
+#: unbound one is normally the *caller's own* account. `AccountInfo` and
+#: `UncheckedAccount` are validated by nothing, which is the class the doctrine
+#: names. Measured on a live program: 341 unbound writable accounts, 178 raw
+#: and 163 typed, and the 163 were overwhelmingly the caller's own `*_dst`.
+TYPED_UNBOUND = HEAD + """
+#[derive(Accounts)]
+pub struct Withdraw<'info> {
+    #[account(mut)]
+    pub vault: Account<'info, Vault>,
+    pub authority: Signer<'info>,
+}
+"""
+
+RAW_UNBOUND = HEAD + """
+#[derive(Accounts)]
+pub struct Withdraw<'info> {
+    #[account(mut)]
+    pub vault: AccountInfo<'info>,
+    pub authority: Signer<'info>,
+"""
+
+
+def _violated(target) -> set:
+    cert = certify(target, CertifyConfig(max_depth=2))
+    return {v["invariant_id"] for v in cert.violations}
+
+
+def test_a_typed_unbound_account_is_a_lead_not_an_authorization_break(tmp_path):
+    ids = _violated(_target(tmp_path, TYPED_UNBOUND))
+    assert "authorization" not in ids, (
+        "Anchor validates the owner and layout, so this is not the attack class")
+    assert "unbound-account" in ids, "and it is reported, never silently dropped"
+
+
+def test_a_raw_unbound_account_is_the_authorization_break(tmp_path):
+    ids = _violated(_target(tmp_path, RAW_UNBOUND))
+    assert "authorization" in ids, (
+        "an AccountInfo nothing binds and nothing validates is the attack class")

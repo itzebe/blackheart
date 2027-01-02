@@ -240,10 +240,12 @@ def _anchor_tree(tmp_path: Path, source: str) -> Path:
 
 def test_an_anchor_program_is_measured_not_blocked(tmp_path):
     report = run_funnel(str(_anchor_tree(tmp_path, ANCHOR_GUARDED)))
-    assert report.blocked() == "", "a model that asserts two properties is not blocked"
+    assert report.blocked() == "", "a model that asserts properties is not blocked"
     row = report.rows[0]
     assert row.kind == "anchor"
-    assert row.properties == ("authorization", "cpi-program-id")
+    # `authorization` is the raw-account class and `unbound-account` the typed
+    # one; both are derived, and both are the model's own claims.
+    assert row.properties == ("authorization", "unbound-account", "cpi-program-id")
     assert row.entry_points == row.modelled == 1, "every account is bound here"
     assert row.complete is True
 

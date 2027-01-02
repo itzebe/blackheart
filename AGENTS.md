@@ -1090,7 +1090,19 @@ import closure).
   (`require_keys_eq!(dest.key(), limit.destination)`); `seeds`, `token::authority`
   and `close =` are the same pin edge, a PDA seeded only on constants is a
   singleton, and authority propagates parent → child to a fixpoint. An inequality
-  binds nothing and a `/// CHECK:` comment is never a check. The pre-`constraint`
+  binds nothing and a `/// CHECK:` comment is never a check.
+  **A writable account is judged by what Anchor validates.** `Account<T>` and
+  `InterfaceAccount<T>` verify the program owner and deserialize the layout, so
+  an unbound one is normally the *caller's own* account (a `*_dst`, a `*_trader`)
+  and it derives `unbound-account` — reported, low, a lead. `AccountInfo` and
+  `UncheckedAccount` verify nothing, so an unbound `mut` one is an account the
+  caller picks and the program then writes: that is `authorization`, the class
+  the doctrine names. One invariant for both read the two shapes as one claim and
+  made every user instruction look like an access-control break — measured on a
+  live program, 341 unbound writable accounts split 178 raw / 163 typed. A
+  role-registry guard (`cold_admin.is_admin(signer.key())?` in `validate()`)
+  removes the instruction from the attacker's surface and names it as a gap,
+  while a *multisig* membership test stays a binding. The pre-`constraint`
   idiom (Squads V3) is read too: `Pubkey::find_program_address(...)` followed by
   `if <pda> != <acct>.key() { return err!(..) }` pins the account to the seeds'
   fields — a mismatch that only logs pins nothing, and an account may be reached

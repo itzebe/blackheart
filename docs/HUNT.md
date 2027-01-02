@@ -41,7 +41,7 @@ longer stops at `drive`. Three shapes have a model today
 
 | Shape | Model | Invariants |
 |---|---|---|
-| Anchor program (`#[program]` + `#[derive(Accounts)]`) | account-authorization model | `authorization` (a bare `mut` account is writable by anyone), `cpi-program-id` (unchecked CPI) |
+| Anchor program (`#[program]` + `#[derive(Accounts)]`) | account-authorization model | `authorization` (a bare `mut` `AccountInfo`/`UncheckedAccount` is writable by anyone), `unbound-account` (a typed account nothing pins -- a lead), `cpi-program-id` (unchecked CPI) |
 | Substrate pallet (`Total` + `Balances`) | balance-accounting model | `conservation`, `non-negative` |
 | Solidity tree (any number of contracts) | one *composed* protocol target | each contract's own, plus the cross-contract solvency invariant the composition derives |
 
