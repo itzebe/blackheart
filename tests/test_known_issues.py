@@ -759,6 +759,129 @@ def test_a_findings_table_without_an_id_column_is_not_a_register():
     assert extract_known_issues(MINARA_TABLE_NO_ID, kind="audit") == []
 
 
+#: Exponent's own auditors, reduced exactly as the PDF reduction leaves them.
+#: Measured on the real corpus: 24 published reports produced 14 known issues,
+#: all from the one Certora report, because each vendor prints the register and
+#: the entry in a shape the extractor did not know. OffsideLabs numbers its
+#: findings as subsections ("4.1 Title") with the severity on the next line;
+#: OtterSec opens with a page-numbered or em-dashed heading ("Findings 5",
+#: "03 — Findings") and prints a bare id with the severity under it; Sec3 opens
+#: "Findings in Detail" or a three-column "Issue Impact Status" table and
+#: brackets its id ("[M-01] Title").
+OFFSIDE_AUDIT = """Exponent Core Audit
+
+Findings
+
+4.1 IncorrectPT/SYBalanceManagementinsell_yt/buy_ytInstructions
+Severity:Critical Status:Fixed
+The PT/SY balance is managed incorrectly.
+
+4.2 PotentialOverflowIssueintrade_pt::handlerSanityCheck
+Severity:High Status:Fixed
+The handler can overflow on a large trade.
+"""
+
+OTTERSEC_AUDIT = """Exponent Finance Audit
+
+Findings 5
+
+03 — Findings
+
+Overall, we reported 22 findings.
+
+04 — Vulnerabilities
+
+IDID SeveritySeverity StatusStatus DescriptionDescription
+OS-EXF-ADV-00
+CRITICALCRITICAL RESOLVEDRESOLVED
+CollectTreasuryInterest and CollectInterest do not verify that the
+sy_program provided matches the expected program in the vault.
+
+OS-EXF-ADV-01
+HIGHHIGH RESOLVEDRESOLVED
+SY balance fee accounting error in the vault.
+"""
+
+SEC3_DETAIL = """Sec3 Report
+
+Findings in Detail
+
+EXPONENT_CORE_SIMPLE
+[M-01] Emission rewards accrue incorrectly in emergency mode
+Identified in commit 2d6bbaf.
+WithdrawYt can still be executed in emergency mode.
+"""
+
+SEC3_SUMMARY = """Sec3 Report
+
+Result Overview
+
+Issue Impact Status
+EXPONENT_CORE_SIMPLE
+[M-01]Emissionrewardsaccrueincorrectlyinemergencymode Medium Resolved
+[L-01]Redundant RemoveVaultEmission action Low Acknowledged
+"""
+
+
+def test_a_subsection_numbered_finding_is_read():
+    """OffsideLabs numbers the register "4.1", and the severity line follows."""
+    issues = extract_known_issues(OFFSIDE_AUDIT, kind="audit")
+    assert [issue.text.split()[0] for issue in issues] == [
+        "IncorrectPT/SYBalanceManagementinsell_yt/buy_ytInstructions",
+        "PotentialOverflowIssueintrade_pt::handlerSanityCheck",
+    ]
+    assert issues[0].status == "fixed"
+
+
+def test_a_page_numbered_or_em_dashed_heading_opens_the_register():
+    """OtterSec prints "Findings 5", "03 — Findings" and a bare id per entry.
+
+    The heading had to *end* at "findings", so a page number or an em dash
+    defeated it, and the id line matches neither the numbered nor the
+    id-and-title shape.
+    """
+    issues = extract_known_issues(OTTERSEC_AUDIT, kind="audit")
+    # the id leads the text as "ID: description", as every register entry does
+    assert [issue.text.split()[0].rstrip(":") for issue in issues] == [
+        "OS-EXF-ADV-00",
+        "OS-EXF-ADV-01",
+    ]
+    # the cell-boundary restoration splits camel-case, so match the wording
+    assert "sy_program" in issues[0].text and "Collect" in issues[0].text
+    # the corpus normalises "Resolved" to its own vocabulary
+    assert issues[0].status == "fixed"
+
+
+def test_a_bracketed_audit_id_is_read_with_its_severity_inline():
+    """Sec3 brackets the id; the summary table prints the severity on the line."""
+    issues = extract_known_issues(SEC3_SUMMARY, kind="audit")
+    by_id = {issue.text.split(":")[0]: issue for issue in issues}
+    assert set(by_id) == {"[M-01]", "[L-01]"}
+    assert by_id["[M-01]"].status == "fixed"
+    assert by_id["[L-01]"].status == "acknowledged"
+    # The severity label is dropped (every Medium finding would share the token);
+    # the status is kept, because the corpus reports it.
+    assert "Medium" not in by_id["[M-01]"].text
+    assert "Resolved" in by_id["[M-01]"].text
+
+
+def test_a_bracketed_id_reads_from_a_findings_in_detail_heading():
+    issues = extract_known_issues(SEC3_DETAIL, kind="audit")
+    assert [issue.text.split(":")[0] for issue in issues] == ["[M-01]"]
+    assert "emergency mode" in issues[0].text
+
+
+def test_a_severity_line_is_not_folded_into_the_entry():
+    """The doubled severity cell a PDF leaves ("CRITICALCRITICAL RESOLVED") is
+    metadata, not wording: folding it in would put "criticalcritical" into the
+    match tokens of every entry and blur a real duplicate."""
+    issues = extract_known_issues(OTTERSEC_AUDIT, kind="audit")
+    assert all("CRITICALCRITICAL" not in issue.text for issue in issues)
+    # the severity label itself is not wording either; the status is.
+    assert all("CRITICAL" not in issue.text for issue in issues)
+    assert all("RESOLVED" in issue.text for issue in issues)
+
+
 def test_a_single_word_title_never_reads_as_known():
     """A one-word identity is not evidence of a duplicate.
 
@@ -1017,3 +1140,70 @@ def test_a_kind_count_that_does_not_match_the_documents_is_refused(tmp_path):
     with pytest.raises(ValueError, match="kind"):
         preflight("acme", [str(policy)], root=str(tmp_path),
                   kind=["policy", "audit"])
+
+
+def test_a_section_numbered_findings_heading_opens_the_register():
+    """A vendor numbers its sections, and a number is also a list bullet.
+
+    The opener required a line that is not a bullet, so `4. Findings` was
+    swallowed and the whole report read as having no findings -- 17 of 24 real
+    reports contributed nothing for this reason or a sibling of it.
+    """
+    text = (
+        "4. Findings\n"
+        "H01: Misinterpreted total_aum_diff sign in reserves check will allow\n"
+        "manager to bypass reserves threshold and deploy all vault reserves\n"
+        "IMPACT\nLow Medium High\nLIKELIHOOD\nLow Medium High\n"
+        "SEVERITY\nHigh\nSTATUS\nResolved\n"
+    )
+    issues = extract_known_issues(text, kind="audit")
+    assert len(issues) == 1, [i.text for i in issues]
+    assert issues[0].text.startswith("H01"), issues[0].text
+
+
+def test_an_id_at_the_head_of_the_title_needs_no_hyphen():
+    """Adevar Labs writes `H01: Title`; the id pattern demanded a hyphen."""
+    text = (
+        "## Findings\n"
+        "M02: Returns to reserves can be incorrectly blocked\n"
+        "IMPACT\nLow Medium High\nSEVERITY\nMedium\nSTATUS\nResolved\n"
+    )
+    issues = extract_known_issues(text, kind="audit")
+    assert len(issues) == 1, [i.text for i in issues]
+    assert issues[0].text.startswith("M02"), issues[0].text
+
+
+def test_an_id_above_a_wrapped_title_reads_from_its_severity_status_line():
+    """Accretion Labs prints the id alone, the title wrapped, then `LOW ACKNOWLEDGED`."""
+    text = (
+        "Findings\n"
+        "ACC-L6\n"
+        "CPI pipeline reverts cause sustained\n"
+        "user-instruction DoS once the ALT goes stale\n"
+        "LOW ACKNOWLEDGED\n"
+        "Description\n"
+        "modify_market lets an admin replace the table.\n"
+    )
+    issues = extract_known_issues(text, kind="audit")
+    assert len(issues) == 1, [i.text for i in issues]
+    assert issues[0].text.startswith("ACC-L6"), issues[0].text
+    assert "CPI pipeline reverts" in issues[0].text, issues[0].text
+
+
+def test_a_wrapped_heading_finds_its_severity_on_a_later_line():
+    """OffsideLabs wraps the heading and prints `Severity: Critical Status: Fixed`.
+
+    The evidence was read from the first non-empty line only, which is the
+    heading's own second line ("Validation"), so the finding was dropped -- the
+    report's Critical went into no corpus at all.
+    """
+    text = (
+        "Findings\n"
+        "4.1 Vulnerability in Exchange Rate Calculation Due to\n"
+        "Missing Account Validation\n"
+        "Severity: Critical Status: Fixed\n"
+        "Target: Smart Contract Category: Data Validation\n"
+    )
+    issues = extract_known_issues(text, kind="audit")
+    assert len(issues) == 1, [i.text for i in issues]
+    assert "Vulnerability" in issues[0].text, issues[0].text
