@@ -2277,6 +2277,47 @@ _STORAGE_ALIAS_RE = re.compile(
     r"^(?P<type>[A-Za-z_]\w*)\s+storage\s+(?P<name>[A-Za-z_$]\w*)\s*=\s*.+$")
 
 
+def _storage_pointer_target(rhs: str, declared: str, aliases, state_names,
+                            ) -> Optional[str]:
+    """Where a ``T storage x = <rhs>`` pointer points, or ``None``.
+
+    A storage pointer is a *reference*, never a value, so the three shapes that
+    name one are resolved and nothing else is guessed:
+
+    * a call (``_getStorage()``) names the type's namespace (``__ns_T``), the
+      ERC-7201 shape;
+    * a path off a known root (``s.assets[id]``) is that path, with the base
+      alias already applied -- which is how a pointer to one mapping element
+      keeps the element separation the contract relies on;
+    * a bare state name is that name.
+    """
+    text = (rhs or "").strip()
+    if not text:
+        return None
+    head = re.match(r"[A-Za-z_]\w*", text)
+    if head is None:
+        return None
+    root = head.group(0)
+    rest = text[len(root):]
+    if rest.startswith("("):
+        # A call returning the pointer names the type's namespace.
+        return f"__ns_{declared}"
+    if rest:
+        if not rest.startswith((".", "[")):
+            return None
+        if (root not in (state_names or ()) and root not in (aliases or {})
+                and not root.startswith("__ns_")):
+            return None
+        return f"{(aliases or {}).get(root, root)}{rest}"
+    if root in (aliases or {}):
+        # ``T storage a = b;`` re-points an existing reference.
+        return aliases[root]
+    if root in (state_names or ()):
+        # ``S storage x = s;`` points at the state variable itself.
+        return root
+    return None
+
+
 def _storage_pointer_struct(typ: str, structs) -> Optional[str]:
     """The struct ``X`` named by an ``X storage y`` declaration, if declared.
 
@@ -3573,6 +3614,28 @@ def _parse_simple(stmt: str, condition: Optional[tuple],
         effects.append(effect)
         ordered.append(effect)
         return True
+    # ``T storage x = ...`` binds a reference, never a value. Every branch below
+    # models a declaration as a local holding its initialiser -- and the call
+    # branch below *succeeds* on ``T storage x = _getStorage()``, so the pointer
+    # became a local and each later ``x.field = v`` wrote a name no state holds:
+    # a wrong model, silent, on every ERC-7201 contract. Resolve the reference
+    # first, and refuse one that cannot be resolved.
+    storage_pointer = _STORAGE_ALIAS_RE.match(stmt)
+    if storage_pointer:
+        declared_ptr = storage_pointer.group("type")
+        pointer_name = storage_pointer.group("name")
+        target = (_storage_pointer_target(
+                      stmt.split("=", 1)[1] if "=" in stmt else "",
+                      declared_ptr, aliases, state_names)
+                  if structs and declared_ptr in structs
+                  and aliases is not None and local_types is not None
+                  else None)
+        if target is None:
+            unmodelled.append(stmt)
+            return False
+        aliases[pointer_name] = target
+        local_types[pointer_name] = declared_ptr
+        return True
     m = _LOCAL_DECL_RE.match(stmt)
     if m and m.group("type") not in _KEYWORD_TYPES:
         # A local in a view function is resolved by the return extractor. In a
@@ -4018,19 +4081,6 @@ def _parse_simple(stmt: str, condition: Optional[tuple],
             and ("{" in brace_text or "}" in brace_text)):
         unmodelled.append(stmt)
         return False
-    m = _STORAGE_ALIAS_RE.match(stmt)
-    if m:
-        declared, name = m.group("type"), m.group("name")
-        if not structs or declared not in structs:
-            unmodelled.append(stmt)
-            return False
-        # OZ v5 keeps a component's storage in one namespaced struct read
-        # through a local storage pointer. The namespace is the type, so the
-        # root is the type name: one namespace per type is assumed, and the
-        # report says so.
-        aliases[name] = f"__ns_{declared}"
-        local_types[name] = declared
-        return True
     m = _REQUIRE_CALL_RE.match(stmt)
     if m and m.group("receiver") not in _IGNORED_CALL_RECEIVERS:
         # ``require(f(x), CustomError(y))`` carries a second argument: the fast
