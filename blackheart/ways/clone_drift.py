@@ -81,7 +81,13 @@ _HEADERS = (
         r"([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)[ \t]*\(")),
     ("brace", re.compile(r"(?m)^[ \t]*(?:pub[ \t]+)?(?:async[ \t]+)?fn[ \t]+(\w+)[ \t]*[<(]")),
     ("brace", re.compile(r"(?m)^[ \t]*func[ \t]+(?:\([^)\n]*\)[ \t]*)?(\w+)[ \t]*\(")),
-    ("brace", re.compile(r"(?m)^[ \t]*fun[ \t]+(\w+)[ \t]*\(")),
+    # Move: `fun f(`, and the visibility forms the language actually uses --
+    # `public fun`, `public(package) fun`, `public(friend) fun`,
+    # `public entry fun`, `entry fun`. Matching only a bare `fun` read none of
+    # them, which is why a Move module was invisible to every sibling check.
+    ("brace", re.compile(
+        r"(?m)^[ \t]*(?:public(?:[ \t]*\([^)\n]*\))?[ \t]+)?"
+        r"(?:entry[ \t]+|native[ \t]+|macro[ \t]+)?fun[ \t]+(\w+)[ \t]*[<(]")),
     ("brace", re.compile(r"(?m)^[ \t]*function[ \t]+(\w+)[ \t]*\(")),
     # A modifier-prefixed method (Java, C#, Kotlin, Swift, PHP, Scala). The name is
     # the last identifier before `(`, so `public int withdraw(` reads `withdraw`.
@@ -91,7 +97,9 @@ _HEADERS = (
         r"[ \t]+(\w+)[ \t]*\(")),
 )
 
-_CODE_SUFFIXES = frozenset(
+#: the production source suffixes every sibling check walks -- one list, so a
+#: check added later cannot read a narrower surface than this one.
+CODE_SUFFIXES = _CODE_SUFFIXES = frozenset(
     """.sol .vy .rs .go .py .js .mjs .cjs .ts .tsx .jsx .java .cs .php .rb .kt
     .swift .scala .dart .ex .exs .pl .lua .zig .c .h .cc .cpp .hpp .m .mm .move
     .cairo .func .tact""".split()
@@ -107,6 +115,9 @@ class FunctionUnit:
     #: normalised check shape -> the check's own text, so a report can quote it
     checks: dict[str, str]
     tokens: int
+    #: the blanked body, so a caller can analyse what the routine actually does
+    #: rather than only how it compares to a twin.
+    body: str = ""
     #: the same body with every check line removed. A dropped check must not be
     #: the reason its own pair fails the similarity floor, so a same-name pair is
     #: admitted when the bodies agree once the checks are set aside.
@@ -422,6 +433,7 @@ def extract_units(path: str, text: str,
                 name=match.group(1),
                 shingles=_shingles(tokens),
                 checks=checks,
+                body=body,
                 tokens=len(tokens),
                 checkless_shingles=_shingles(checkless),
                 checkless_tokens=len(checkless),
