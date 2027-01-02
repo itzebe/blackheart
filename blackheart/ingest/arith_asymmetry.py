@@ -62,6 +62,9 @@ class ArithSite:
     line: int
     guarded: bool
     evidence: str
+    #: a conditional around a call that mentions the operand: a guard this
+    #: reader cannot evaluate, which is not the same as no guard at all
+    unknown: bool = False
 
 
 @dataclass(frozen=True)
@@ -116,6 +119,8 @@ class ArithStats:
     files_skipped: int = 0
     units: int = 0
     pairs: int = 0
+    #: sites guarded by a call this reader cannot evaluate -- compared, not judged
+    unread_guards: int = 0
     truncated: bool = False
     skipped_units: dict[str, int] = field(default_factory=dict)
 
@@ -192,6 +197,40 @@ def _clamp_guard(body: str, offset: int) -> str:
     return match.group(0).rstrip("( ").strip() if match else ""
 
 
+_COND = re.compile(r"\b(?:if|require|assert|ensure|unless)\s*!?\s*\(")
+_CALLISH = re.compile(r"\b([A-Za-z_]\w*)\s*\(")
+
+
+def _paren_args(body: str, open_index: int) -> str:
+    depth = 0
+    for index in range(open_index, len(body)):
+        if body[index] == "(":
+            depth += 1
+        elif body[index] == ")":
+            depth -= 1
+            if depth == 0:
+                return body[open_index + 1:index]
+    return ""
+
+
+def _unread_guard(body: str, offset: int, lhs: str, rhs: str) -> str:
+    """A conditional call over the operand: a guard, but not one this reader judges.
+
+    `if (!is_solvent(debt_amount, debt_interest))` establishes the ordering just
+    as a comparison does, and this reader cannot evaluate it. Calling that bare
+    would be the false accusation the tool exists not to make.
+    """
+    for match in _COND.finditer(body[:offset]):
+        args = _paren_args(body, match.end() - 1)
+        if not args or (lhs not in args and rhs not in args):
+            continue
+        call = _CALLISH.search(args)
+        if call:
+            keyword = match.group(0).split("(")[0].strip()
+            return f"{keyword} {call.group(1)}(...)"
+    return ""
+
+
 def sites(unit: FunctionUnit) -> list[ArithSite]:
     """Every subtraction and division in one routine, with its guard status."""
     body = unit.body
@@ -210,8 +249,9 @@ def sites(unit: FunctionUnit) -> list[ArithSite]:
         guard = _ordered_guard(body, match.start(), operator, lhs, rhs)
         if not guard:
             guard = _clamp_guard(body, match.start())
+        unknown = not guard and bool(_unread_guard(body, match.start(), lhs, rhs))
         found.append(ArithSite(operator, lhs, rhs, _line_of(unit, match.start()),
-                               bool(guard), guard))
+                               bool(guard), guard, unknown))
     return found
 
 
@@ -265,9 +305,9 @@ def _pair_leads(left: FunctionUnit, right: FunctionUnit,
                 continue
             if both_operands and not _relates(site.rhs, other.rhs):
                 continue
-            if site.guarded and not other.guarded:
+            if site.guarded and not other.guarded and not other.unknown:
                 leads.append(_lead(right, other, left, site, similarity, basis))
-            elif other.guarded and not site.guarded:
+            elif other.guarded and not site.guarded and not site.unknown:
                 leads.append(_lead(left, site, right, other, similarity, basis))
     return leads
 
@@ -326,6 +366,11 @@ def find_asymmetries(units: list[FunctionUnit],
     return sorted(best.values(), key=lambda lead: (lead.path, lead.line)), pairs
 
 
+def unread_guards(units: list[FunctionUnit]) -> int:
+    """How many sites rest on a guard call this reader cannot evaluate."""
+    return sum(1 for unit in units for site in sites(unit) if site.unknown)
+
+
 def scan_tree(root: str | Path, *, min_similarity: float = _MIN_SIMILARITY,
               max_units: int = _MAX_UNITS, max_files: int = _MAX_FILES,
               max_file_bytes: int = _MAX_FILE_BYTES,
@@ -375,4 +420,5 @@ def scan_tree(root: str | Path, *, min_similarity: float = _MIN_SIMILARITY,
     leads, pairs = find_asymmetries(units, min_similarity=min_similarity)
     stats.pairs = pairs
     stats.units = len(units)
+    stats.unread_guards = unread_guards(units)
     return leads, stats

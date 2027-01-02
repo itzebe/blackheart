@@ -159,6 +159,7 @@ def cmd_siblings(args: argparse.Namespace) -> int:
                 "files_skipped": stats.files_skipped,
                 "routines": stats.units,
                 "pairs": stats.pairs,
+                "unread_guards": stats.unread_guards,
                 "truncated": stats.truncated,
                 "skipped_routines": stats.skipped_units,
             },
@@ -166,12 +167,16 @@ def cmd_siblings(args: argparse.Namespace) -> int:
     else:
         if not guard_leads and not arith_leads:
             print(f"no sibling asymmetry in {args.root} ({stats.files_read} file(s), "
-                  f"{stats.units} routine(s) compared; a lead generator, "
+                  f"{stats.units} routine(s) compared, {stats.unread_guards} site(s) "
+                  f"guarded by a call this reader cannot judge; a lead generator, "
                   f"not a safety proof)")
         for lead in guard_leads:
             print(lead.render())
         for lead in arith_leads:
             print(f"[arith] {lead.describe()}")
+        if arith_leads and stats.unread_guards:
+            print(f"[arith] {stats.unread_guards} further site(s) were not judged: "
+                  f"the guard is a call this reader cannot evaluate")
     return 0
 
 
