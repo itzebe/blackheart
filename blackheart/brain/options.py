@@ -241,6 +241,9 @@ NOT_OPTIONS: dict[str, str] = {
     "coverage": "the attack-class ledger declares which models exist; it does "
                 "not run one",
     "taxonomy": "the same ledger, counted -- a meta-instrument",
+    "aihunt": "needs two credentials, an operator plan and an authorization record; "
+              "it is the instrument for the live AI classes, not a bounded model "
+              "search -- the brain hands a live target to it instead of pricing it",
 }
 
 

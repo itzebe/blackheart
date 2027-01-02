@@ -90,6 +90,9 @@ SEMANTICS: dict[str, str] = {
     # page, so a bug in an HTTP client cannot explain an agreement with it.
     "web-http": "http-client",
     "web-curl": "http-client",
+    # Two accounts, one plant, one observation: the harness speaks HTTP to a live
+    # product, so it is a client -- not a source model, and not a browser.
+    "aihunt": "http-client",
     "web-browser": "browser-dom",
 }
 

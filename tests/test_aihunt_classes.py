@@ -198,7 +198,8 @@ def test_s1_names_the_product_it_needs(server):
     result = run_plan(_plan(server, "S1", "into_victim"), _sessions(),
                       _record(server), allow_private=True)
     assert result.verdict == "BLOCKED"
-    assert "cannot be measured by a resource probe" in result.reason
+    assert "needs a product plan" in result.reason
+    assert "trigger" in result.reason and "effect" in result.reason
     assert _Store.requests == 0
 
 

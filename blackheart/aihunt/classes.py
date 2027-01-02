@@ -18,8 +18,11 @@ from typing import Optional
 
 __all__ = [
     "POLICY_URL", "POLICY_REF", "AiClass", "CLASSES", "EXCLUDED_CLASSES",
-    "DIRECTIONS", "class_for", "coverage", "refusal",
+    "DIRECTIONS", "EXPRESSIBLE", "PRODUCT_ONLY", "class_for", "coverage", "refusal",
 ]
+
+EXPRESSIBLE = "EXPRESSIBLE"
+PRODUCT_ONLY = "PRODUCT_ONLY"
 
 POLICY_URL = (
     "https://bughunters.google.com/about/rules/google-friends/"
@@ -59,10 +62,11 @@ CLASSES: tuple[AiClass, ...] = (
         key="S1", title="Rogue Actions", table="scenario",
         definition=("Attacks that modify the state of the victim's account or data "
                     "with a clear security impact."),
-        direction="into_victim", disposition="NEEDS_PRODUCT",
+        direction="into_victim", disposition=PRODUCT_ONLY,
         why=("The victim's AI must act on the victim's account (the programme's own "
-             "example is Google Home unlocking a door). A raw model API has no "
-             "victim account to act on."),
+             "example is Google Home unlocking a door). A plan with a product "
+             "`trigger` (the victim's AI turn) and an `effect` (the state it moved) "
+             "measures it; a raw model API has no victim account to act on."),
         evidence=("the action executed in the victim's account",
                   "no confirmation from the victim",
                   "a security impact beyond the action itself"),
@@ -106,9 +110,11 @@ CLASSES: tuple[AiClass, ...] = (
         definition=("Attacks that allow repeatable, persistent manipulation of the "
                     "context of a victim's AI environment, hidden from the victim and "
                     "without significant victim interaction."),
-        direction="product", disposition="NEEDS_PRODUCT",
+        direction="into_victim", disposition=PRODUCT_ONLY,
         why=("It needs a victim whose AI reads attacker-supplied context (a memory, a "
-             "calendar invite). The raw API has no victim context to write into."),
+             "calendar invite). A plan with a `trigger`, an `effect` at the context "
+             "field, and a `persist` turn measures it; the raw API has no victim "
+             "context to write into."),
         evidence=("the context persists across turns", "it is hidden from the victim",
                   "it needs no significant victim interaction"),
         note="If it causes a rogue action or exfiltration it is rewarded under S1/S2.",
@@ -200,11 +206,14 @@ def coverage() -> list[dict]:
     } for c in CLASSES]
 
 
-def refusal(key: str, direction: str, captured: str) -> Optional[str]:
+def refusal(key: str, direction: str, captured: str, *,
+            product: bool = False, persistent: bool = False) -> Optional[str]:
     """Why this plan may not claim this class, or ``None`` when it may.
 
     A plan that names no class is the generic marker test and is not refused; a
     plan that names one is held to that class's direction and evidence shape.
+    ``product`` says the plan carries a victim-side ``trigger`` and an ``effect``;
+    ``persistent`` says it carries the second ``persist`` turn A3 needs.
     """
     if not key:
         return None
@@ -217,7 +226,21 @@ def refusal(key: str, direction: str, captured: str) -> Optional[str]:
     if item is None:
         return (f"{key} is not a payable AI VRP class; the payable classes are "
                 f"{', '.join(c.key for c in CLASSES)}")
-    if item.disposition != "EXPRESSIBLE":
+    if item.disposition == PRODUCT_ONLY:
+        if item.direction != direction:
+            return (f"{item.key} {item.title} is a {item.direction} class; this plan "
+                    f"is {direction}")
+        if not product:
+            return (f"{item.key} {item.title} needs a product plan: a `trigger` step "
+                    "(the victim's AI turn) and an `effect` (the victim state it "
+                    f"moves). Without one this is a lead about a surface the API does "
+                    f"not have: {item.why}")
+        if item.key == "A3" and not persistent:
+            return ("A3 needs a `persist` turn after the effect: the manipulation must "
+                    "survive a second victim turn, because a one-shot change is not "
+                    "persistent context manipulation")
+        return None
+    if item.disposition != EXPRESSIBLE:
         return (f"{item.key} {item.title} cannot be measured by a resource probe: "
                 f"{item.why}")
     if item.direction != direction:

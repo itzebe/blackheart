@@ -16254,6 +16254,80 @@ def cmd_guard_trace(args: argparse.Namespace) -> int:
     return 2 if result["guard_status"] == "UNKNOWN" else 0
 
 
+def _record_probe(plan, result) -> None:
+    """Put the probe in the brain's own outcome ledger.
+
+    The brain decides which instrument to run; an instrument that never reports
+    what it was worth leaves that decision blind. The shape is the live host and
+    the class, so the brain learns a base rate per product surface rather than
+    one number for every live target.
+    """
+    from urllib.parse import urlsplit
+
+    from .brain.ledger import Outcome, OutcomeLedger
+
+    host = urlsplit(plan.base_url or plan.plant.url).netloc
+    shape = f"live:{host}:{result.class_key or 'marker'}"
+    ledger = OutcomeLedger()
+    posterior, n = ledger.posterior(shape, "aihunt", 0.5)
+    ledger.record(Outcome(shape, "aihunt", result.lead, result.verdict, 0.0,
+                          result.reason))
+    print(f"brain   : recorded ai-hunt on {shape} (posterior was {posterior:.2f}, n={n})")
+
+
+def _emit_candidate(args: argparse.Namespace, result, plan) -> int:
+    """Hand a LEAD to the official gate and report its determination."""
+    from .aihunt.candidate import candidate_from_result
+
+    if not result.lead:
+        print(f"aihunt: no candidate: the run is {result.verdict} -- {result.reason}",
+              file=sys.stderr)
+        return 2
+    if not args.policy:
+        print("aihunt: --candidate needs --policy (a `blackheart vrp --fetch-policy` "
+              "snapshot)", file=sys.stderr)
+        return 2
+    try:
+        policy = json.loads(Path(args.policy).read_text(encoding="utf-8"))
+        record, outcome = candidate_from_result(
+            result, policy=policy, base_url=plan.base_url or plan.plant.url,
+            severity=args.severity, sections=args.section,
+            asset_in_scope=args.in_scope, known_issues=args.known_issues,
+            duplicate_check=args.duplicate_check,
+            reproduction_status=args.reproduction_status,
+            review_independence=args.review_independence, reviewer=args.reviewer,
+            authorization=args.authorization or "", evidence_id=args.evidence_id)
+    except (OSError, ValueError, KeyError) as exc:
+        print(f"aihunt: cannot build the candidate: {exc}", file=sys.stderr)
+        return 2
+    Path(args.candidate).write_text(
+        json.dumps({"candidate": record.to_dict(), "gate": outcome.to_dict()},
+                   indent=2) + "\n", encoding="utf-8")
+    print(f"candidate: {record.candidate_id}")
+    print(f"gate    : {outcome.disposition} ({outcome.determination})")
+    for blocker in outcome.blockers:
+        print(f"  blocker: {blocker}")
+    for reason in outcome.reasons:
+        print(f"  reason : {reason}")
+    if args.brain_ledger:
+        # The gate's answer is the funnel's outcome, not an engine's: recording it
+        # beside the probe lets the brain learn how often this instrument's leads
+        # clear the programme's own policy on this surface.
+        from urllib.parse import urlsplit
+
+        from .brain.ledger import Outcome, OutcomeLedger
+
+        host = urlsplit(plan.base_url or plan.plant.url).netloc
+        shape = f"live:{host}:{result.class_key or 'marker'}"
+        OutcomeLedger().record(Outcome(
+            shape, "aihunt-gate", outcome.submission_ready, outcome.disposition,
+            0.0, outcome.determination))
+        print(f"brain   : recorded the gate's {outcome.disposition} on {shape}")
+    if outcome.submission_ready:
+        return 0
+    return 1 if outcome.determination == "POTENTIALLY PAYABLE" else 2
+
+
 def cmd_aihunt(args: argparse.Namespace) -> int:
     """Two accounts, one plant, one observation: did content cross accounts?"""
     from .aihunt import classes as ai_classes
@@ -16271,7 +16345,11 @@ def cmd_aihunt(args: argparse.Namespace) -> int:
                 print(f"  {row['key']:<3} {row['title']:<38} "
                       f"{row['disposition']:<18} {row['direction']}")
             expressible = [r["key"] for r in rows if r["disposition"] == "EXPRESSIBLE"]
+            product = [r["key"] for r in rows if r["disposition"] == "PRODUCT_ONLY"]
             print(f"expressible by a resource probe: {', '.join(expressible)}")
+            if product:
+                print(f"expressible with a product plan (trigger/effect): "
+                      f"{', '.join(product)}")
         return 0
 
     if args.gemini_plan:
@@ -16332,9 +16410,14 @@ def cmd_aihunt(args: argparse.Namespace) -> int:
             print(f"detail  : {result.detail}")
         for item in result.evidence:
             print(f"  {item.kind:<9} HTTP {item.status:<3} {item.sha256[:16]}  {item.url}")
+
     if args.out:
         Path(args.out).write_text(json.dumps(result.to_dict(), indent=2),
                                   encoding="utf-8")
+    if args.brain_ledger:
+        _record_probe(plan, result)
+    if args.candidate:
+        return _emit_candidate(args, result, plan)
     if result.verdict == "LEAD":
         return 0
     if result.verdict == "NO_CROSS_USER_EFFECT":
@@ -18071,6 +18154,31 @@ def build_parser() -> argparse.ArgumentParser:
                     help="emit a plan for a Gemini surface (files, cached) and exit")
     ad.add_argument("--model", default="",
                     help="model for --gemini-plan (default: models/gemini-3.5-flash-lite)")
+    ad.add_argument("--candidate", default="",
+                    help="write a candidate record and run `bounty gate` on a LEAD")
+    ad.add_argument("--policy", default="",
+                    help="the program's policy snapshot (blackheart vrp --fetch-policy)")
+    ad.add_argument("--severity", default="",
+                    help="the program severity the impact meets (low|medium|high|critical)")
+    ad.add_argument("--section", action="append", default=[],
+                    help="an official policy section the candidate cites (repeatable)")
+    ad.add_argument("--in-scope", action="store_true",
+                    help="the operator declares the asset is in the program's scope")
+    ad.add_argument("--known-issues", default="",
+                    help="the recorded known-issue verdict (NOVEL|KNOWN|POSSIBLY_KNOWN)")
+    ad.add_argument("--duplicate-check", default="",
+                    help="the recorded duplicate-search result")
+    ad.add_argument("--reproduction-status", default="STRONGLY_SUPPORTED",
+                    help="how far the effect was reproduced (default: STRONGLY_SUPPORTED)")
+    ad.add_argument("--review-independence", default="",
+                    help="INDEPENDENT_MODEL only when a distinct verified model reviewed")
+    ad.add_argument("--reviewer", default="", help="the reviewer's name, when one ran")
+    ad.add_argument("--evidence-id", default="",
+                    help="the evidence-store id for the recorded exchange")
+    ad.add_argument("--brain-ledger", dest="brain_ledger", action="store_true",
+                    default=True, help="record the probe in the brain's outcome ledger")
+    ad.add_argument("--no-brain-ledger", dest="brain_ledger", action="store_false",
+                    help="do not record the probe in the brain's ledger")
     ad.add_argument("--authorization", default="",
                     help="authorization record JSON; a cross-user run is active testing")
     ad.add_argument("--allow-private", action="store_true",

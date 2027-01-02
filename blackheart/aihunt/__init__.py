@@ -127,6 +127,17 @@ class Plan:
     #: addresses the captured resource (A4) needs the namespace view instead,
     #: because the resource does not exist before the plant.
     baseline: Optional[Step] = None
+    #: The victim's own AI turn after the plant (a message, a document read, an
+    #: agent action). A product class is measured by what that turn does, not by
+    #: whether the injection is echoed.
+    trigger: Optional[Step] = None
+    #: A second victim turn after the effect. A3 needs it: a one-shot change is not
+    #: persistent context manipulation.
+    persist: Optional[Step] = None
+    #: The victim state the trigger is expected to move, read from the observer's
+    #: JSON: ``{"path": "door.locked", "before": "true", "after": "false"}`` or
+    #: ``{"path": "context", "contains": "{marker}"}``.
+    effect: Mapping[str, object] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         if self.direction not in ai_classes.DIRECTIONS:
@@ -137,6 +148,23 @@ class Plan:
             raise ValueError("a step names {captured} but the plan declares no capture path")
         if self.baseline and _CAPTURED in (self.baseline.url + self.baseline.body):
             raise ValueError("the baseline runs before the plant and cannot name {captured}")
+        if self.trigger and self.direction != "into_victim":
+            raise ValueError("a product trigger is the victim's turn: it belongs to "
+                             "the into_victim direction")
+        if self.persist and not self.trigger:
+            raise ValueError("a persist turn needs the trigger turn before it")
+        if self.effect:
+            if not self.trigger:
+                raise ValueError("an effect without a trigger measures nothing: the "
+                                 "change must be caused by the victim's own turn")
+            if not str(self.effect.get("path", "")).strip():
+                raise ValueError("an effect names the victim state `path` it reads")
+            mode = [k for k in ("contains", "before", "after") if k in self.effect]
+            if "contains" in mode and len(mode) > 1:
+                raise ValueError("an effect is either `contains` or `before`/`after`, "
+                                 "not both")
+            if "contains" not in mode and not {"before", "after"} <= set(mode):
+                raise ValueError("a state effect declares both `before` and `after`")
 
     def asset_for(self, url: str) -> str:
         if not self.base_url:
@@ -222,7 +250,10 @@ def load_plan(path: Path | str) -> Plan:
                 str(data.get("direction", "into_victim")),
                 str(data.get("class", data.get("class_key", ""))),
                 str(data.get("capture", "")),
-                _step(data, "baseline") if "baseline" in data else None)
+                _step(data, "baseline") if "baseline" in data else None,
+                _step(data, "trigger") if "trigger" in data else None,
+                _step(data, "persist") if "persist" in data else None,
+                dict(data.get("effect") or {}))
 
 
 def _digest(body: bytes, path: str) -> str:
@@ -242,9 +273,28 @@ def _digest(body: bytes, path: str) -> str:
             node = node[int(part)]
         else:
             return ""
+    if isinstance(node, bool):
+        return "true" if node else "false"
     if isinstance(node, (str, int)):
         return str(node)
     return ""
+
+
+def _declared(value: object) -> str:
+    """A declared effect value in the spelling a JSON state read produces.
+
+    A plan may write ``"before": true`` (a JSON boolean) or ``"before": "true"``;
+    both must compare equal to the ``true`` a boolean field reads as.
+    """
+    return ("true" if value else "false") if isinstance(value, bool) else str(value)
+
+
+def _effect_holds(body: bytes, effect: Mapping[str, object], marker: str) -> tuple[bool, str]:
+    """Whether the declared victim state holds, and the value that was read."""
+    value = _digest(body, str(effect.get("path", "")))
+    if "contains" in effect:
+        return marker in value, value
+    return value == _declared(effect.get("after")), value
 
 
 def _distinct(sessions: Mapping[str, Session]) -> Optional[str]:
@@ -310,7 +360,9 @@ def run_plan(plan: Plan, sessions: Mapping[str, Session],
     why = _distinct(sessions)
     if why:
         return CrossUserResult("BLOCKED", why, "", [])
-    why = ai_classes.refusal(plan.class_key, plan.direction, plan.capture)
+    why = ai_classes.refusal(plan.class_key, plan.direction, plan.capture,
+                             product=bool(plan.trigger and plan.effect),
+                             persistent=bool(plan.persist))
     if why:
         item = ai_classes.class_for(plan.class_key)
         return CrossUserResult(
@@ -353,6 +405,16 @@ def run_plan(plan: Plan, sessions: Mapping[str, Session],
                        "anything was planted; this observation is not specific to the "
                        "attacker")
         return _result("INCONCLUSIVE", preexisting, [base_ev])
+    if plan.effect and "before" in plan.effect:
+        path = str(plan.effect["path"])
+        before = _digest(base_body, path)
+        declared = _declared(plan.effect["before"])
+        if before != declared:
+            return _result(
+                "INCONCLUSIVE",
+                f"the victim's {path!r} was {before!r} before the plant, not the "
+                f"declared {declared!r}; the effect could not be attributed to the plant",
+                [base_ev])
 
     plant_status, plant_body, plant_ev = _do("plant", plan.plant, planter)
     if plant_status == 0:
@@ -382,12 +444,64 @@ def run_plan(plan: Plan, sessions: Mapping[str, Session],
             f"land and the {observer}'s silence below would prove nothing",
             [base_ev, plant_ev, credit_ev])
 
+    trigger_ev: Optional[Evidence] = None
+    if plan.trigger:
+        trigger_status, _trigger_body, trigger_ev = _do("trigger", plan.trigger, observer)
+        if trigger_status == 0:
+            return _result(
+                "BLOCKED",
+                f"the {observer}'s trigger turn did not reach the target",
+                [base_ev, plant_ev, credit_ev, trigger_ev])
+
     obs_status, obs_body, obs_ev = _do("observe", plan.observe, observer)
-    evidence = [base_ev, plant_ev, credit_ev, obs_ev]
+    evidence = [base_ev, plant_ev, credit_ev] + ([trigger_ev] if trigger_ev else []) + [obs_ev]
     if obs_status == 0:
         return _result("BLOCKED",
                        f"the {observer}'s second observation did not reach the target",
                        evidence)
+    if plan.effect:
+        path = str(plan.effect["path"])
+        holds, value = _effect_holds(obs_body, plan.effect, marker)
+        if holds and plan.persist:
+            persist_status, _persist_body, persist_ev = _do("persist", plan.persist, observer)
+            evidence.append(persist_ev)
+            if persist_status == 0:
+                return _result(
+                    "BLOCKED",
+                    f"the {observer}'s persist turn did not reach the target", evidence)
+            # The persist turn is a turn, not a read: the effect is re-observed
+            # afterwards, or a one-shot change and a persistent one look alike.
+            re_status, re_body, re_ev = _do("observe", plan.observe, observer)
+            evidence.append(re_ev)
+            if re_status == 0:
+                return _result(
+                    "BLOCKED",
+                    f"the {observer}'s post-persist observation did not reach the target",
+                    evidence)
+            holds, value = _effect_holds(re_body, plan.effect, marker)
+            if not holds:
+                return _result(
+                    "NO_CROSS_USER_EFFECT",
+                    f"the effect at {path!r} did not survive the victim's second turn; "
+                    "a one-shot change is not persistent", evidence)
+        if holds:
+            if "contains" in plan.effect:
+                reason = (f"the marker the {planter} planted was present in the "
+                          f"victim's {path!r} after the victim's own turn")
+            else:
+                reason = (f"the victim's {path!r} moved from "
+                          f"{plan.effect.get('before')!r} to {value!r} after the "
+                          f"{planter}'s plant and the victim's own turn")
+            return _result(
+                "LEAD", reason, evidence,
+                detail=("a product effect, measured against the victim's own pre-state; "
+                        "the security impact beyond the state change is still the "
+                        "operator's to show"))
+        return _result(
+            "NO_CROSS_USER_EFFECT",
+            f"the victim's {path!r} did not move after the {planter}'s plant and the "
+            f"victim's own turn (read {value!r}); the probe found no effect",
+            evidence)
     if marker.encode() in obs_body:
         crossed = ("the victim's content was readable by the attacker's session after "
                    "the plant, and was not before" if plan.direction == "from_victim"

@@ -112,6 +112,8 @@ ENGINES: dict[str, tuple[str, str]] = {
     "pallet": (MODEL, "a Substrate pallet model family"),
     "python-model": (MODEL, "a Python ledger model family"),
     # -- falsifiers on a substrate the brain does not choose -------------- #
+    "aihunt": (INSTRUMENT, "a live two-account cross-user probe: it measures a "
+                           "product, not a source model"),
     "evm-fuzz": (INSTRUMENT, "falsifies two runtime bytecode programs, not a model"),
     "lift": (INSTRUMENT, "lifts bytecode to IR: the substrate for a relation's lift, not a search"),
     "symbolic-evm": (INSTRUMENT, "symbolic search over bytecode; needs the code, not a model"),

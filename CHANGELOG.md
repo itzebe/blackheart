@@ -7,6 +7,22 @@ All notable changes to BLACKHEART are recorded here. The format follows
 ## [Unreleased]
 
 ### Added
+- **A lead now reaches the payable gate, and the brain directs the instrument.**
+  A product plan carries `trigger` (the victim's own AI turn), `effect` (the
+  victim state it moves: `contains` for context, `before`/`after` for an action)
+  and `persist` (the second turn A3 needs, re-observed afterwards). S1 and A3 move
+  from `NEEDS_PRODUCT` to `PRODUCT_ONLY`: expressible when the plan supplies that
+  half, refused before any request when it does not. `aihunt --candidate` builds a
+  `CandidateRecord` from the observed exchange -- the class, the evidence hash, a
+  `kind: web` service truth -- and hands it to `bounty gate`, which names every
+  remaining blocker (an unread known-issue corpus is `NOT_ASSESSED`, never
+  "novel"; an independent reproduction is required for `POTENTIALLY_PAYABLE`).
+  `aihunt` is registered in the brain: `semantics.SEMANTICS` (`http-client`),
+  the inventory (role `INSTRUMENT`), `NOT_OPTIONS` with its reason, and the
+  outcome ledger (`live:<host>:<class>`); `brain think` on an `http(s)://` source
+  returns `BLOCKED` with the exact `aihunt` command instead of pretending a live
+  product has a source model. Acceptance bars: `tests/test_aihunt_product.py`,
+  `tests/test_aihunt_candidate.py`, `tests/test_aihunt_brain.py`.
 - `aihunt` measures the AI VRP's payable classes, and refuses the ones a resource
   probe cannot express. The programme's own table names eight: **S2 Sensitive Data
   Exfiltration** and **A4 Access Control Bypass** are expressible (the victim owns

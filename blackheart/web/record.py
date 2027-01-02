@@ -59,6 +59,7 @@ def web_service_truth(
     method: str = "GET",
     status: int = 0,
     body: Optional[bytes] = None,
+    body_sha256: str = "",
     observed_at: str = "",
     authorization: str = "",
     reproduction: Optional[dict] = None,
@@ -77,7 +78,9 @@ def web_service_truth(
         "url": url,
         "method": method,
         "response_status": int(status),
-        "response_sha256": hashlib.sha256(body or b"").hexdigest(),
+        # A caller that recorded the exchange earlier (``aihunt`` keeps only the
+        # hash) must not have to replay it to prove what it saw.
+        "response_sha256": body_sha256 or hashlib.sha256(body or b"").hexdigest(),
         "observed_at": observed_at or utcnow(),
         "evidence_id": evidence_id,
         "authorization": authorization,
