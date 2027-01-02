@@ -56,15 +56,52 @@ blackheart aihunt --plan plan.json --sessions sessions.json \
 }
 ```
 
+A write defaults to `application/x-www-form-urlencoded`, which is what an
+ordinary web surface takes. A JSON API names its type on the step, because a form
+body is refused as malformed and the plant then reads "did not land" rather than
+being tested:
+
+```json
+"plant": {"url": "https://api.example.test/v1/resources", "method": "POST",
+          "content_type": "application/json",
+          "body": "{\"displayName\": \"{marker}\"}"}
+```
+
 `sessions.json` carries **two distinct accounts**, as the headers each one sends.
 The operator supplies them; nothing here creates, borrows or infers an account.
 
 ```json
 {
-  "attacker": {"headers": {"Cookie": "sid=<attacker>"}},
-  "victim":   {"headers": {"Cookie": "sid=<victim>"}}
+  "attacker": {"headers": {"Cookie": "sid=<attacker>"}, "account": "acme-attacker"},
+  "victim":   {"headers": {"Cookie": "sid=<victim>"},   "account": "acme-victim"}
 }
 ```
+
+### A credential is not an account
+
+Two different credentials are not two accounts. Measured on the Gemini API
+(2027-01-02): three API keys looked identical from the outside — the same public
+model catalogue — but an uploaded file was visible to two of them and not to the
+third. The first two share a resource namespace — in practice one Google Cloud
+project — while the third is isolated from them. A run between the first two
+would have reported `LEAD` over a resource both already shared, which is the
+false finding this harness exists to prevent.
+
+So a session may name its `account`. When both name the same one the run is
+`BLOCKED` before any request. When neither names one, the harness cannot know
+whether two keys are two projects — an API key exposes no project identity — and
+the operator has to establish that before trusting a `LEAD`. A `LEAD` says a
+marker crossed into the second session; it does not prove the second session is a
+different account.
+
+### A write can land and not be listed yet
+
+The attacker's own `credit` read is polled for a short bound (`--credit-timeout`,
+default 10 s; `--credit-poll`, default 1 s). A write that returns 200 can be
+absent from a list a millisecond later — the Files API does exactly that — and a
+landed plant read as "did not land" would abort a run that could have answered
+the question. The poll only ever confirms the plant; a timeout still ends in
+`INCONCLUSIVE`, never in a clean result.
 
 Every request passes `authorize(record, asset)` **before** it is sent. A step on
 another origin is a separate asset and must be authorized in its own right — a

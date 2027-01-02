@@ -31,6 +31,7 @@ from __future__ import annotations
 import hashlib
 import json
 import secrets
+import time
 import urllib.parse
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -53,6 +54,12 @@ class Session:
 
     role: str
     headers: Mapping[str, str] = field(default_factory=dict)
+    #: The account this session belongs to, as the operator names it. A distinct
+    #: credential is not a distinct account: two API keys of one cloud project
+    #: send different headers and share every resource. Naming the account lets
+    #: the run refuse a pair the operator has declared to be one account; it
+    #: cannot prove two unnamed keys are two projects, so the doc says so.
+    account: str = ""
 
     def __post_init__(self) -> None:
         if self.role not in _ROLES:
@@ -66,6 +73,11 @@ class Step:
     url: str
     method: str = "GET"
     body: str = ""
+    #: The request content type for a write. The form-encoded default matches the
+    #: ordinary web probes; a JSON API (the Gemini API is one) names
+    #: ``application/json`` here, because a form body is refused as malformed and
+    #: the plant is then recorded as "did not land" rather than tested.
+    content_type: str = ""
 
     def rendered(self, marker: str) -> bytes:
         return self.body.replace("{marker}", marker).encode()
@@ -138,7 +150,8 @@ class CrossUserResult:
 def load_sessions(path: Path | str) -> dict[str, Session]:
     """Read two accounts from JSON: ``{"attacker": {...}, "victim": {...}}``."""
     data = json.loads(Path(path).read_text(encoding="utf-8"))
-    sessions = {role: Session(role, dict(data[role].get("headers", {})))
+    sessions = {role: Session(role, dict(data[role].get("headers", {})),
+                              str(data[role].get("account", "")))
                 for role in _ROLES if role in data}
     missing = [r for r in _ROLES if r not in sessions]
     if missing:
@@ -150,7 +163,8 @@ def _step(data: Mapping[str, object], key: str) -> Step:
     raw = data[key]
     if not isinstance(raw, Mapping):
         raise ValueError(f"plan step {key!r} must be an object with a url")
-    return Step(str(raw["url"]), str(raw.get("method", "GET")), str(raw.get("body", "")))
+    return Step(str(raw["url"]), str(raw.get("method", "GET")),
+                str(raw.get("body", "")), str(raw.get("content_type", "")))
 
 
 def load_plan(path: Path | str) -> Plan:
@@ -170,6 +184,11 @@ def _distinct(sessions: Mapping[str, Session]) -> Optional[str]:
     if attacker == victim:
         return ("both sessions send the same credential: that is one account, and one "
                 "account cannot demonstrate a cross-user effect")
+    attacker_account = sessions["attacker"].account.strip()
+    victim_account = sessions["victim"].account.strip()
+    if attacker_account and attacker_account == victim_account:
+        return (f"both sessions name account {attacker_account!r}: two credentials of one "
+                "account cannot demonstrate a cross-user effect")
     return None
 
 
@@ -186,7 +205,8 @@ def _call(step: Step, session: Session, marker: str, *, timeout: float,
             status, _headers, body = post(
                 step.url, step.rendered(marker),
                 headers={**headers,
-                         "Content-Type": "application/x-www-form-urlencoded"},
+                         "Content-Type": (step.content_type
+                                          or "application/x-www-form-urlencoded")},
                 timeout=timeout)
     return status, body
 
@@ -203,8 +223,16 @@ def _evidence(kind: str, url: str, status: int, body: bytes, marker: str) -> Evi
 
 def run_plan(plan: Plan, sessions: Mapping[str, Session],
              record: AuthorizationRecord, *, timeout: float = 15.0,
-             allow_private: bool = False) -> CrossUserResult:
-    """Run one plant/observe differential. Fail closed at every step."""
+             allow_private: bool = False, credit_timeout: float = 10.0,
+             credit_poll: float = 1.0) -> CrossUserResult:
+    """Run one plant/observe differential. Fail closed at every step.
+
+    ``credit_timeout`` bounds a short poll of the attacker's own view. A write can
+    land and not be listed a millisecond later (the Files API does exactly this),
+    and a landed plant read as "did not land" would abort a run that could have
+    answered the question. The poll only ever *confirms* the plant; it never
+    creates one, and a timeout keeps the honest `INCONCLUSIVE`.
+    """
     why = _distinct(sessions)
     if why:
         return CrossUserResult("BLOCKED", why, "", [])
@@ -231,7 +259,14 @@ def run_plan(plan: Plan, sessions: Mapping[str, Session],
         return CrossUserResult("BLOCKED", "the plant did not reach the target",
                                marker, [base_ev, plant_ev])
 
-    credit_status, credit_body, credit_ev = _do("credit", plan.credit, "attacker")
+    deadline = time.monotonic() + max(0.0, credit_timeout)
+    while True:
+        credit_status, credit_body, credit_ev = _do("credit", plan.credit, "attacker")
+        if credit_status != 0 and marker.encode() in credit_body:
+            break
+        if time.monotonic() >= deadline:
+            break
+        time.sleep(max(0.0, credit_poll))
     if credit_status == 0 or marker.encode() not in credit_body:
         return CrossUserResult(
             "INCONCLUSIVE",
