@@ -137,21 +137,41 @@ def _fixture_command(fn):
 
 
 def cmd_siblings(args: argparse.Namespace) -> int:
+    from blackheart.ingest import arith_asymmetry
     from blackheart.ingest.guard_asymmetry import scan_tree, scan_vyper_tree
 
     if not os.path.exists(args.root):
         print(f"siblings: {args.root} does not exist", file=sys.stderr)
         return 2
-    leads = scan_tree(args.root) + scan_vyper_tree(args.root)
+    guard_leads = scan_tree(args.root) + scan_vyper_tree(args.root)
+    # The same question about arithmetic, not authority: a routine that subtracts
+    # bare where its twin establishes the ordering. This reader is the tree's own
+    # function extractor, so it answers for every source language, not only the
+    # Solidity surface the guard scan reads.
+    arith_leads, stats = arith_asymmetry.scan_tree(args.root)
     if args.json:
-        print(json.dumps({"root": args.root, "leads": [lead.to_dict() for lead in leads]},
-                         indent=2))
+        print(json.dumps({
+            "root": args.root,
+            "leads": [lead.to_dict() for lead in guard_leads],
+            "arith_leads": [lead.to_dict() for lead in arith_leads],
+            "arith_scan": {
+                "files_read": stats.files_read,
+                "files_skipped": stats.files_skipped,
+                "routines": stats.units,
+                "pairs": stats.pairs,
+                "truncated": stats.truncated,
+                "skipped_routines": stats.skipped_units,
+            },
+        }, indent=2))
     else:
-        if not leads:
-            print(f"no sibling access-control asymmetry in {args.root} "
-                  f"(a lead generator, not a safety proof)")
-        for lead in leads:
+        if not guard_leads and not arith_leads:
+            print(f"no sibling asymmetry in {args.root} ({stats.files_read} file(s), "
+                  f"{stats.units} routine(s) compared; a lead generator, "
+                  f"not a safety proof)")
+        for lead in guard_leads:
             print(lead.render())
+        for lead in arith_leads:
+            print(f"[arith] {lead.describe()}")
     return 0
 
 
