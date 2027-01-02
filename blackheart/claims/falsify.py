@@ -18,11 +18,11 @@ from __future__ import annotations
 
 import copy
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterable
 
-from .adapt import Instrument, adapt
+from .adapt import adapt
 from .extract import Claim, extract_claims
 
 #: Instruments that *execute* the target, and so can produce a witness. A static

@@ -27,7 +27,7 @@ from __future__ import annotations
 import copy
 import itertools
 from dataclasses import dataclass, field
-from typing import Any, Callable, Iterable, Optional
+from typing import Callable, Iterable, Optional
 
 from ..invariants.engine import Target
 from .discover import _flatten, _param_sets, _probe_states
