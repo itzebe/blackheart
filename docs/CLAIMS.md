@@ -56,6 +56,15 @@ about its own safety prints *"no claim found ... this is not a clean tree"*.
   `guard`. A payout that consults nothing about its caller pays anyone. Measured
   from the rest state **and** from a funded one, because a vault holds nothing
   before it is funded and every payout would otherwise move zero.
+- **`manipulation`** -- the priced venue model, for a claim about a **sequence**
+  ("the share price cannot be moved within a single transaction", "the reported
+  price cannot be manipulated"). The model classifies the contract into a venue
+  from its own source, derives the parameters the source declares, and prices the
+  venue's canonical attack. `--control-source` supplies the guarded twin: only
+  when the twin survives the same attack is the price a contradiction of the
+  claim (`BROKEN`); without a control the result is a **priced lead**, which is
+  `SUSPECT` and never `BROKEN`. An unmodelled venue is `NO_LEAD` with the venue's
+  own reason in the bound.
 - **`math`** -- the exact-rational differential, for a claim that states a
   **rounding direction**. The claim's own direction is the property: "a deposit
   never mints more shares than the exact ratio" means the integer result must be
@@ -86,6 +95,10 @@ code differs by one guard:
 | `HonestRoundingVault.sol` -- the same claim, `(a*s) / t` | 1 | **HOLDS_IN_BOUND** |
 | `MulDivVault.sol` -- the same claim, `Math.mulDivRoundingUp` | 1 | **BROKEN** (attribution `integer-vs-exact`) |
 | `HonestMulDivVault.sol` -- `Math.mulDiv` | 1 | **HOLDS_IN_BOUND** |
+| `DonationVault.sol` + `--control-source HonestDonationVault.sol` | 1 | **BROKEN**: the priced `erc4626:first-depositor-donation` extracts `10000000000000000000 wei` while the control survives |
+| `HonestDonationVault.sol` (its own control) | 1 | **HOLDS_IN_BOUND** |
+| `DonationVault.sol` with no control | 1 | **SUSPECT**: a priced lead, no control to discriminate it |
+| `PriceConsumer.sol` -- a price claim on a tree with no venue | 1 | **NO_LEAD**, bound `manipulation: no venue class matched (PriceConsumer)` |
 
 That is the whole property: the same published claim, false in one tree and true in
 the other, and the layer tells them apart.

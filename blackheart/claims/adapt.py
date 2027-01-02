@@ -105,6 +105,12 @@ def adapt(claim: Claim, *, models: dict[str, Any], stack: Iterable[str] = ()
             "a guarded writer beside an unguarded writer of the same authority "
             "slot is the claim failing on one path", True))
 
+    if claim.kind in ("ORACLE", "ORDERING"):
+        instruments.append(Instrument(
+            "manipulation",
+            "the priced venue model: the canonical attack is composed and priced "
+            "against the parameters this source declares", True))
+
     if claim.kind == "ROUNDING":
         instruments.append(Instrument(
             "math",

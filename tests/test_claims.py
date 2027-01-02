@@ -141,7 +141,7 @@ def test_a_rounding_claim_is_broken_by_the_direction_it_states():
     """The claim says "rounds down"; the code rounds up. That is the witness."""
     report = audit(FIXTURES / "RoundingVault.sol")
     broken = [v for v in report.verdicts if v.verdict == "BROKEN"]
-    assert broken, report.render()
+    assert broken, render(report)
     assert "math" in broken[0].instrument
     assert "convertToShares" in " ".join(broken[0].evidence)
 
@@ -155,7 +155,7 @@ def test_the_library_call_is_the_division_it_performs():
     """``Math.mulDivRoundingUp`` is a ceiling, and the claim says it floors."""
     report = audit(FIXTURES / "MulDivVault.sol")
     broken = [v for v in report.verdicts if v.verdict == "BROKEN"]
-    assert broken, report.render()
+    assert broken, render(report)
     assert "convertToShares" in " ".join(broken[0].evidence)
     # ... and the honest spelling of the same claim is not accused.
     honest = audit(FIXTURES / "HonestMulDivVault.sol")
@@ -173,3 +173,42 @@ def test_a_library_helper_is_not_the_contract_that_published_the_claim():
         report = audit(FIXTURES / name)
         for verdict in report.verdicts:
             assert "Math.mulDivRoundingUp(a=" not in " ".join(verdict.evidence)
+
+
+def test_a_manipulation_claim_is_broken_by_the_priced_venue_model():
+    """"The share price cannot be moved in one transaction" is a sequence claim.
+
+    The priced venue model composes the canonical attack and prices it; a control
+    that survives it is what turns the price into a contradiction of the claim.
+    """
+    report = audit(FIXTURES / "DonationVault.sol",
+                   control=FIXTURES / "HonestDonationVault.sol")
+    broken = [v for v in report.verdicts if v.verdict == "BROKEN"]
+    assert broken, render(report)
+    assert "manipulation" in broken[0].instrument
+    evidence = " ".join(broken[0].evidence)
+    assert "first-depositor-donation" in evidence
+    assert "10000000000000000000" in evidence
+
+
+def test_the_same_claim_defended_is_not_accused():
+    report = audit(FIXTURES / "HonestDonationVault.sol",
+                   control=FIXTURES / "HonestDonationVault.sol")
+    assert [v.verdict for v in report.verdicts] == ["HOLDS_IN_BOUND"]
+
+
+def test_a_priced_lead_without_a_control_is_a_suspect_never_a_broken_claim():
+    """A price with nothing to discriminate it is a lead, and the verdict says so."""
+    report = audit(FIXTURES / "DonationVault.sol")
+    verdict = report.verdicts[0]
+    assert verdict.verdict == "SUSPECT", render(report)
+    assert "no control" in verdict.reason
+
+
+def test_a_tree_with_no_venue_names_the_venue_model_s_reason():
+    """An unmodelled venue is not a held claim; the bound says why, in its words."""
+    report = audit(FIXTURES / "PriceConsumer.sol")
+    oracle = [v for v in report.verdicts if v.claim.kind == "ORACLE"]
+    assert oracle, render(report)
+    assert oracle[0].verdict == "NO_LEAD"
+    assert "no venue class matched" in oracle[0].bound

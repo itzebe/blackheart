@@ -366,6 +366,59 @@ def _math_witnesses(claim: Claim, root: Path) -> tuple[list[str], int]:
     return found, checked
 
 
+def _manipulation(claim: Claim, root: Path,
+                  control: str | Path | None) -> tuple[tuple[list[str], list[str]], bool, str]:
+    """Price the venue's canonical manipulation against the claim.
+
+    "The share price cannot be moved within a single transaction" is a claim
+    about a *sequence*, so it needs an engine that composes one. The priced venue
+    model derives its parameters from the target's own source and runs the
+    canonical attack; a control that survives it is what turns the price into a
+    contradiction of the claim. Without a control the result is a lead, never a
+    broken claim.
+    """
+    from ..manipulation.model import run_model
+
+    target = root if root.is_file() else _file_for_claim(claim, root)
+    if target is None or not Path(target).is_file():
+        return ([], []), False, "manipulation: no file to model"
+    control_path = None
+    if control is not None:
+        candidate = Path(control)
+        control_path = str(candidate if candidate.is_file()
+                           else candidate / Path(target).name)
+        if not Path(control_path).is_file():
+            control_path = None
+    try:
+        result = run_model(str(target), control_source=control_path)
+    except Exception as exc:  # noqa: BLE001 -- an unreadable venue is a reason
+        return ([], []), False, f"manipulation: the venue model could not run ({exc})"
+    verdict = getattr(result, "verdict", "")
+    priced = getattr(getattr(result.target, "result", None), "net", None)
+    net = f"{priced} wei" if priced is not None else "an unpriced amount"
+    primitive = getattr(result.target, "primitive", "venue")
+    if verdict == "LEAD":
+        return ([f"the priced {primitive} model extracts {net} on this source "
+                 f"while the control survives it"], []), True, "manipulation: priced"
+    if verdict in ("LEAD_UNCONTROLLED", "CONTROL_ALSO_VULNERABLE"):
+        return ([], [f"the priced {primitive} model extracts {net} but "
+                     f"{'no control was supplied' if verdict == 'LEAD_UNCONTROLLED' else 'the control is also vulnerable'}"]), True, "manipulation: priced"
+    if verdict == "NO_LEAD":
+        return ([], []), True, f"manipulation: priced, {primitive} unprofitable"
+    detail = (getattr(result.target, "detail", "") or "").strip()
+    return ([], []), False, (
+        f"manipulation: {detail or verdict.lower() or 'no venue matched'}")
+
+
+def _file_for_claim(claim: Claim, root: Path) -> Path | None:
+    candidate = root / claim.file
+    if candidate.is_file():
+        return candidate
+    for found in root.rglob(Path(claim.file).name):
+        return found
+    return None
+
+
 def _asymmetries(root: Path) -> list[str]:
     from ..ingest.guard_asymmetry import scan_tree as scan_asymmetries
 
@@ -382,7 +435,8 @@ def _asymmetries(root: Path) -> list[str]:
 # --------------------------------------------------------------------------- #
 
 def audit(root: str | Path, *, docs: Iterable[str | Path] = (), depth: int = 2,
-          budget: int = 40000) -> ClaimAudit:
+          budget: int = 40000,
+          control: str | Path | None = None) -> ClaimAudit:
     """Mine every claim, choose an instrument for each, and report the outcome."""
     path = Path(root)
     claims = extract_claims(path, docs=docs)
@@ -406,10 +460,15 @@ def audit(root: str | Path, *, docs: Iterable[str | Path] = (), depth: int = 2,
                 or "no instrument could reach this claim"))
             continue
         evidence: list[str] = []
+        leads: list[str] = []
         used: list[str] = []
         bound_parts: list[str] = []
         executed = False
-        for instrument in usable:
+        # An executable instrument outranks a static rule: a rule hit is a
+        # suspicion, and running the engine that can actually test the claim is
+        # what turns it into a verdict. The static pack is consulted last.
+        ordered = sorted(usable, key=lambda i: i.name.startswith("scan:"))
+        for instrument in ordered:
             used.append(instrument.name)
             if instrument.name == "custody":
                 executed = True
@@ -423,6 +482,12 @@ def audit(root: str | Path, *, docs: Iterable[str | Path] = (), depth: int = 2,
                 evidence.extend(found)
                 bound_parts.append(f"certified to depth {depth} "
                                    f"(<= {budget} sequences)")
+            elif instrument.name == "manipulation":
+                priced, ran, note = _manipulation(claim, path, control)
+                executed = executed or ran
+                bound_parts.append(note)
+                evidence.extend(priced[0])
+                leads.extend(priced[1])
             elif instrument.name == "math":
                 witnesses, checked = _math_witnesses(
                     claim, path if path.is_dir() else path.parent)
@@ -440,18 +505,24 @@ def audit(root: str | Path, *, docs: Iterable[str | Path] = (), depth: int = 2,
                 evidence.extend(asymmetries)
             elif instrument.name.startswith("scan:"):
                 categories = instrument.name.split(":", 1)[1].split(",")
-                leads = _scan_leads(path if path.is_dir() else path.parent, categories)
+                static = _scan_leads(path if path.is_dir() else path, categories)
                 # A rule hit is a lead, never a witness: it is recorded separately
-                # so a static match can never read as a broken claim.
-                if leads:
+                # so a static match can never read as a broken claim. The priced
+                # lead an earlier instrument collected travels with it.
+                if static:
                     verdicts.append(ClaimVerdict(
                         claim=claim, verdict="SUSPECT",
-                        instrument=instrument.name, evidence=tuple(leads),
+                        instrument=instrument.name,
+                        evidence=tuple(static + leads),
                         reason="a static rule points at this claim; no witness yet"))
                     break
         else:
             if evidence:
                 verdict, reason = "BROKEN", ""
+            elif leads:
+                verdict, reason = "SUSPECT", (
+                    "an executable instrument produced a priced lead that the "
+                    "claim does not survive, but no control discriminates it")
             elif executed:
                 verdict, reason = "HOLDS_IN_BOUND", (
                     "every executable instrument ran and found nothing")

@@ -741,7 +741,15 @@ of "only X may move funds": a payout that reads a per-caller claim or compares t
 caller to an authority is guarded -- even when the model could not lower that check
 into a guard -- and a payout that consults nothing about its caller pays anyone.
 It is measured from the rest state **and** a funded one, because a vault holds
-nothing before it is funded and every payout would otherwise move zero. A claim that states a **rounding direction** is executed by the exact-rational
+nothing before it is funded and every payout would otherwise move zero. A claim about a **sequence** ("the share price cannot be moved within a single
+transaction") is priced by the venue model, and only a control that survives the
+same attack turns the price into a broken claim -- without one it is a priced
+lead and the verdict says `SUSPECT`, never `BROKEN`. Two defects surfaced on the
+way: a static rule hit used to short-circuit the executable instrument that could
+actually test the claim (an executable instrument now outranks the rule pack),
+and a single-file audit scanned its *siblings* for rules, so an unrelated
+neighbour file decided the verdict (a file audit reads that file). A claim that
+states a **rounding direction** is executed by the exact-rational
 differential, with the claim's own direction as the property; `Math.mulDiv` and
 `Math.mulDivRoundingUp` are read as the division they perform (a `mulDiv` whose
 rounding argument is a variable stays a named gap), and only the contract that
