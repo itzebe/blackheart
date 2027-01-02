@@ -16227,6 +16227,52 @@ def cmd_guard_trace(args: argparse.Namespace) -> int:
     return 2 if result["guard_status"] == "UNKNOWN" else 0
 
 
+def cmd_aihunt(args: argparse.Namespace) -> int:
+    """Two accounts, one plant, one observation: did content cross accounts?"""
+    from .aihunt import load_plan, load_sessions, run_plan
+
+    try:
+        plan = load_plan(args.plan)
+        sessions = load_sessions(args.sessions)
+    except (OSError, ValueError, KeyError) as exc:
+        print(f"aihunt: cannot load the run: {exc}", file=sys.stderr)
+        return 2
+    if not args.authorization:
+        print("aihunt: --authorization RECORD is required; a cross-user run is "
+              "active testing and is never inferred", file=sys.stderr)
+        return 2
+    try:
+        record = _load_authz(args.authorization)
+    except (OSError, ValueError, KeyError) as exc:
+        print(f"aihunt: cannot load the authorization record: {exc}", file=sys.stderr)
+        return 2
+    try:
+        result = run_plan(plan, sessions, record, timeout=args.timeout,
+                          allow_private=args.allow_private)
+    except Exception as exc:  # noqa: BLE001 - a refused gate is a verdict, not a crash
+        print(f"aihunt: blocked: {exc}", file=sys.stderr)
+        return 2
+
+    if args.json:
+        print(json.dumps(result.to_dict(), indent=2))
+    else:
+        print(f"verdict : {result.verdict}")
+        print(f"marker  : {result.marker or '-'}")
+        print(f"reason  : {result.reason}")
+        if result.detail:
+            print(f"detail  : {result.detail}")
+        for item in result.evidence:
+            print(f"  {item.kind:<9} HTTP {item.status:<3} {item.sha256[:16]}  {item.url}")
+    if args.out:
+        Path(args.out).write_text(json.dumps(result.to_dict(), indent=2),
+                                  encoding="utf-8")
+    if result.verdict == "LEAD":
+        return 0
+    if result.verdict == "NO_CROSS_USER_EFFECT":
+        return 1
+    return 2
+
+
 def cmd_web_probe(args: argparse.Namespace) -> int:
     """Read-only web probes, plus the explicitly opted-in active probes.
 
@@ -17938,6 +17984,21 @@ def build_parser() -> argparse.ArgumentParser:
     vr.add_argument("--programs", action="store_true", help="list the program table")
     vr.add_argument("--json", action="store_true", help="emit the routing as JSON")
     vr.set_defaults(func=cmd_vrp)
+
+    ad = sub.add_parser(
+        "aihunt", help="two-account differential: did attacker content reach a victim?")
+    ad.add_argument("--plan", required=True,
+                    help="JSON plan: {base_url, plant{url,method,body}, observe{...}, credit{...}}")
+    ad.add_argument("--sessions", required=True,
+                    help="JSON: {\"attacker\": {headers}, \"victim\": {headers}} (two distinct accounts)")
+    ad.add_argument("--authorization", default="",
+                    help="authorization record JSON; a cross-user run is active testing")
+    ad.add_argument("--allow-private", action="store_true",
+                    help="allow a loopback/private destination (a local fixture, never a live target)")
+    ad.add_argument("--timeout", type=float, default=15.0)
+    ad.add_argument("--out", default="", help="write the result JSON here")
+    ad.add_argument("--json", action="store_true")
+    ad.set_defaults(func=cmd_aihunt)
 
     tx = sub.add_parser(
         "taxonomy",
