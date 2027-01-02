@@ -171,22 +171,33 @@ def _models(root: Path) -> tuple[dict[str, Any], tuple[str, ...], list[str]]:
         stack = ()
     models: dict[str, Any] = {}
     files = list(load_source_tree(root)) if root.is_dir() else [root.name]
+    surfaces: list[Any] = []
     for relative in files:
         if not str(relative).endswith(".sol"):
             continue
         path = root / relative if root.is_dir() else root
         try:
-            surfaces = scan_source(path.read_text(errors="ignore"), Path(relative).name)
+            scanned = scan_source(path.read_text(errors="ignore"), Path(relative).name)
         except Exception as exc:  # noqa: BLE001 -- reported, never silently dropped
             notes.append(f"{relative}: not read ({exc})")
             continue
-        for surface in surfaces:
-            try:
-                target, _report = synthesize(surface)
-            except Exception as exc:  # noqa: BLE001
-                notes.append(f"{surface.name}: no model ({exc})")
-                continue
-            models[surface.name] = (target, _report)
+        surfaces.extend(scanned)
+    # Every contract is synthesised against the tree, the way `pipeline`, `hunt`
+    # and `drive` do it. A bare `synthesize(surface)` resolves neither an inherited
+    # guard nor a base body, so on a real tree it derived **no invariant at all**
+    # (36 contracts, 22-29 operations each, zero properties) and no certifier
+    # instrument could ever act on a claim there. The registry supplies the code
+    # that resolves a call; `constants` supplies the declarations (enum tables,
+    # signatures) a narrowed closure would otherwise lose.
+    registry = {surface.name: surface for surface in surfaces}
+    for surface in surfaces:
+        try:
+            target, _report = synthesize(surface, registry=registry,
+                                         constants=registry)
+        except Exception as exc:  # noqa: BLE001
+            notes.append(f"{surface.name}: no model ({exc})")
+            continue
+        models[surface.name] = (target, _report)
     return models, stack, notes
 
 
@@ -380,21 +391,38 @@ def _certify_family(models: dict[str, Any], families: Iterable[str],
     return witnesses, (exhaustive and ran), note
 
 
-def _scan_leads(root: Path, categories: Iterable[str]) -> list[str]:
+def _scan_leads(root: Path, categories: Iterable[str],
+                claim_file: str = "") -> tuple[list[str], list[str]]:
+    """Static leads of these categories, split by whether they name this claim.
+
+    A rule hit points at a *claim* only when it is in the claim's own file. The
+    tree-level split matters: one unguarded `mint` in a tree of 36 contracts made
+    **every** authorization claim `SUSPECT` -- 86 of them citing a file none of the
+    claims were about -- which buried the claims the lead actually concerned. The
+    tree-level leads are still returned, so the report can print them once instead
+    of losing them.
+    """
     from ..scan.engine import scan_tree
 
     wanted = tuple(categories)
     try:
         report = scan_tree(root)
     except Exception:  # noqa: BLE001 -- a scanner that cannot run yields no lead
-        return []
-    leads: list[str] = []
+        return [], []
+    wanted_name = Path(claim_file).name if claim_file else ""
+    mine: list[str] = []
+    tree: list[str] = []
     for flag in getattr(report, "flags", ()) or ():
         category = str(getattr(flag, "category", "") or "")
-        if any(want in category for want in wanted):
-            leads.append(f"{getattr(flag, 'rule', '?')} at "
-                         f"{getattr(flag, 'path', '?')}:{getattr(flag, 'line', '?')}")
-    return leads[:5]
+        if not any(want in category for want in wanted):
+            continue
+        where = f"{getattr(flag, 'rule', '?')} at " \
+                f"{getattr(flag, 'path', '?')}:{getattr(flag, 'line', '?')}"
+        if wanted_name and Path(str(getattr(flag, "path", ""))).name == wanted_name:
+            mine.append(where)
+        else:
+            tree.append(where)
+    return mine[:5], tree[:5]
 
 
 def _claimed_direction(text: str) -> str:
@@ -708,6 +736,7 @@ def audit(root: str | Path, *, docs: Iterable[str | Path] = (), depth: int = 2,
             for c in claims), stack=stack, notes=tuple(notes))
 
     truncated = False
+    tree_leads: list[str] = []
     custody: list[str] | None = None
     asymmetries: list[str] | None = None
     verdicts: list[ClaimVerdict] = []
@@ -779,7 +808,9 @@ def audit(root: str | Path, *, docs: Iterable[str | Path] = (), depth: int = 2,
                 evidence.extend(asymmetries)
             elif instrument.name.startswith("scan:"):
                 categories = instrument.name.split(":", 1)[1].split(",")
-                static = _scan_leads(path if path.is_dir() else path, categories)
+                static, tree_level = _scan_leads(path if path.is_dir() else path,
+                                                 categories, claim.file)
+                tree_leads.extend(tree_level)
                 # A rule hit is a lead, never a witness: it is recorded separately
                 # so a static match can never read as a broken claim. The priced
                 # lead an earlier instrument collected travels with it.
@@ -820,6 +851,12 @@ def audit(root: str | Path, *, docs: Iterable[str | Path] = (), depth: int = 2,
             continue
     if composition:
         notes.append(f"protocol: {composition}")
+    if tree_leads:
+        # A lead in another file is a lead on the *tree*, not on the claim it
+        # happened to be compared with. It is printed once, so it is not lost and
+        # it does not turn every claim into a suspect.
+        notes.append("tree-level leads (not attached to a claim): "
+                     + "; ".join(sorted(set(tree_leads))[:5]))
     return ClaimAudit(root=str(path), claims=tuple(claims),
                       verdicts=tuple(verdicts), stack=stack, notes=tuple(notes))
 

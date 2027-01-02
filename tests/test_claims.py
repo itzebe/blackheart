@@ -343,3 +343,39 @@ def test_a_surface_with_no_operation_is_not_a_truncated_search():
     assert exhaustive is True, note
     assert "TRUNCATED" not in note
     assert witnesses == []
+
+
+def test_a_claim_is_synthesised_against_the_tree_and_not_the_file_alone():
+    """An inherited guard is part of the model, or nothing derives.
+
+    `_models` used to call `synthesize(surface)` with no registry, so a contract
+    whose guard lives in its base derived **no invariant at all** -- measured on a
+    real tree: 36 contracts, 22-29 operations each, zero properties, which left no
+    certifier instrument able to act on any claim there. With the tree as the
+    registry the same contract derives `authorization:fee`.
+    """
+    from blackheart.claims.falsify import _models
+
+    models, _stack, notes = _models(FIXTURES.parent / "inherited_guard")
+    assert "GuardedConfig" in models, notes
+    target, _report = models["GuardedConfig"]
+    ids = {spec.inv_id for spec in target.invariants()}
+    assert "authorization:fee" in ids, ids
+
+
+def test_a_lead_in_another_file_does_not_make_every_claim_a_suspect():
+    """A rule hit points at a claim only when it is in the claim's own file.
+
+    One unguarded `mint` in a tree of 36 contracts made every authorization claim
+    SUSPECT -- 86 of them citing a file none of the claims were about. The lead is
+    still reported, once, as a tree-level lead.
+    """
+    from blackheart.claims.falsify import audit
+
+    result = audit(FIXTURES.parent / "cross_file_lead")
+    assert len(result.verdicts) == 1
+    only = result.verdicts[0]
+    assert only.claim.file.endswith("Other.sol")
+    assert only.verdict != "SUSPECT", only.reason
+    tree_notes = [n for n in result.notes if "tree-level leads" in n]
+    assert tree_notes and "Mint.sol" in tree_notes[0]

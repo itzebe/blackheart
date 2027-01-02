@@ -196,6 +196,51 @@ sequences): **23 `HOLDS_IN_BOUND` / 110 `NO_LEAD` / 86 `SUSPECT` / 4 `UNTESTABLE
 non-truncated instrument. Before the repairs the same tree reported 14 holds, of
 which all 14 rested on instruments that had either not run or not finished.
 
+## The model a claim is tested on has to derive something
+
+A claim layer is only as good as the model it hands its instruments, and on a real
+tree that model was empty. Measured on the live Ethos tree (`external:/tmp/ethos/src`, 36
+contracts): `_models` synthesised each contract with `synthesize(surface)` and **no
+registry**, so an inherited guard, a base body and a library call all resolved to
+nothing and **every contract derived zero invariants** — 22 operations for
+`EthosVouchV2`, 29 for `EthosProfile`, 12 for `EthosMarket`, and no property at
+all. With no property there is no family, so no certifier instrument could ever act
+on a claim there: the 223-claim audit was, in effect, a static scan.
+
+`_models` now scans the tree once and synthesises every contract against it
+(`registry=` the tree's surfaces, `constants=` the same map), which is what
+`pipeline`, `hunt` and `drive` already do. Measured on the same tree: every
+contract derives authorization properties (`authorization:contractAddressManager`,
+`authorization:configuredMaximumVouchAmount`, ...) and the model grows with it
+(`EthosVouchV2` 22 → 34 operations, `EthosProfile` 29 → 38, `EthosMarket` 12 →
+23). The regression is pinned by
+`tests/fixtures/inherited_guard/Guarded.sol`, where the guarded setter's modifier
+lives in an abstract base: bare synthesis derives nothing, the tree-as-registry
+derives `authorization:fee`.
+
+The second half is precision. With the model alive, one unguarded `mint` in
+`PositionToken.sol` made **every** authorization claim in the tree `SUSPECT` — 86
+of them citing a file none of the claims were about, because the scan instrument
+matched on *category* alone. A rule hit now points at a claim only when it is in
+the claim's own file; a hit elsewhere is a **tree-level lead**, printed once in the
+report's notes so it is not lost and does not drown the claims it has nothing to do
+with (`tests/fixtures/cross_file_lead/`).
+
+Re-measured on the live Ethos tree (223 claims, depth 2 / 40,000 sequences):
+
+| verdict | before | after |
+|---|---|---|
+| `HOLDS_IN_BOUND` | 23 | **101** |
+| `NO_LEAD` | 110 | 114 |
+| `SUSPECT` | 86 | **4** |
+| `UNTESTABLE` | 4 | 4 |
+
+The 101 holds each name an exhaustive certification at depth 2 (or a
+non-truncated executable instrument); the 4 survivors are the claims in
+`PositionToken.sol` itself — "Only callable by the market contract", "Transfers
+directly to `address(0)` … are blocked" — which is exactly where a static lead
+belongs, and where a human should look first.
+
 ## Honest limits
 
 - The miner reads prose. A claim written in a way the vocabulary does not recognise
