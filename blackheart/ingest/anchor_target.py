@@ -89,6 +89,20 @@ _PDA_REJECTS = (
     re.compile(r"if\s+(\w+)\s*!=\s*" + _KEY_OF + r"\s*\{([^{}]*)\}", re.S),
     re.compile(r"if\s+" + _KEY_OF + r"\s*!=\s*(\w+)\s*\{([^{}]*)\}", re.S),
 )
+#: A membership test against the program's own state
+#: (``cold_admin.is_admin(signer.key())?``) is an authorization the model cannot
+#: satisfy for an unprivileged caller: the account must already be enrolled in
+#: an admin or authority registry the program owns. Recognizing only the
+#: equality, ``require!`` and ``contains`` forms left every such instruction on
+#: the attacker's surface, so a writable account it declares was reported as
+#: "authorization broken" -- an accusation against an instruction no
+#: unprivileged caller can reach. A *multisig* membership test is deliberately
+#: not in this set: ``multisig.is_member(member.key())`` authorizes the member
+#: who signs, which is a binding the model already applies.
+_PRIVILEGED_GUARD = re.compile(
+    r"\.\s*(?:is_admin|assert_is_admin|is_authority|assert_authority"
+    r"|has_role|has_permission|is_whitelisted|is_privileged"
+    r"|check_admin|assert_admin)\s*\(", re.I)
 _EDGE_ATTRS = (re.compile(r"token\s*::\s*(?:authority|mint)\s*=\s*(\w+)"),
                re.compile(r"close\s*=\s*(\w+)"))
 
@@ -103,6 +117,18 @@ class AnchorOp:
     cpi_unchecked: bool = False
     # caller field -> "module.Struct.field" whose check the CPI relies on
     delegated: tuple[tuple[str, str], ...] = ()
+    #: Writable fields declared `AccountInfo`/`UncheckedAccount`: Anchor verifies
+    #: neither the program owner nor the layout, so an unbound one is an account
+    #: the caller picks freely. A typed `Account<T>`/`InterfaceAccount<T>` is
+    #: owner- and layout-checked even when nothing pins which one it is, which is
+    #: what the caller's own token accounts look like.
+    raw_fields: tuple[str, ...] = ()
+
+
+def _is_raw(field: Any) -> bool:
+    """True when nothing verifies this account's owner or data but the code."""
+    declared = str(getattr(field, "type", ""))
+    return "AccountInfo" in declared or "UncheckedAccount" in declared
 
 
 def _is_bound(field: Any) -> bool:
@@ -736,7 +762,8 @@ class SolanaTarget(PureState):
         }
 
     def reset(self) -> dict[str, Any]:
-        return {"written": {}, "owner": {}, "signer": "", "cpi_unchecked": False}
+        return {"written": {}, "owner": {}, "signer": "", "cpi_unchecked": False,
+                "raw_unbound": {}, "typed_unbound": {}}
 
     def ops(self) -> list[OpSpec]:
         return [OpSpec(name, ["attacker", "victim"], {}, description="instruction")
@@ -744,7 +771,13 @@ class SolanaTarget(PureState):
 
     def invariants(self) -> list[InvariantSpec]:
         return [
-            InvariantSpec("authorization", "no unbound writable account", _authorized),
+            InvariantSpec("authorization",
+                          "no unbound raw writable account", _authorized),
+            # Reported, never dropped: an unbound typed account is usually the
+            # caller's own, so it is a lead rather than the attack class.
+            InvariantSpec("unbound-account",
+                          "no unbound typed account Anchor already validates",
+                          _typed_unbound, severity_if_broken="low"),
             InvariantSpec("cpi-program-id", "no unchecked CPI program id", _cpi_checked),
         ]
 
@@ -758,15 +791,33 @@ class SolanaTarget(PureState):
         for field, bound in op.mut_fields:
             state["written"][field] = actor
             state["owner"][field] = actor if bound else "victim"
+            if not bound:
+                bucket = ("raw_unbound" if field in op.raw_fields
+                          else "typed_unbound")
+                state[bucket][field] = True
 
     def snapshot(self, state: dict[str, Any]) -> dict[str, Any]:
         return {"written": dict(state["written"]), "owner": dict(state["owner"])}
 
 
 def _authorized(state: Any) -> bool:
-    """Every written field is owned by the actor who wrote it."""
-    return all(state["owner"].get(field) == actor
-               for field, actor in state["written"].items())
+    """No instruction writes a raw account that nothing binds.
+
+    ``AccountInfo``/``UncheckedAccount`` verify no program owner and deserialize
+    no layout, so an unbound one is an account the caller chooses and the
+    program then writes -- the class the doctrine names.
+    """
+    return not state["raw_unbound"]
+
+
+def _typed_unbound(state: Any) -> bool:
+    """No instruction writes an unbound typed account either.
+
+    Anchor checks the owner and the layout of an ``Account<T>`` /
+    ``InterfaceAccount<T>``, so this is normally the caller's own account. It is
+    a lead, not the attack class, and it is still reported.
+    """
+    return not state["typed_unbound"]
 
 
 def _cpi_checked(state: Any) -> bool:
@@ -867,9 +918,17 @@ def build_solana_target(report: Any,
         if key in seen:
             continue
         seen.add(key)
-        declared.append(f"{module_name}.{fn_name}")
         signers = _signer_names(accounts)
         text = _guard_text(fn, accounts, modules)
+        if _PRIVILEGED_GUARD.search(text):
+            # Named, never silent: the instruction leaves the attacker's surface
+            # and the coverage ledger reports it as a gap.
+            skipped.append((f"{module_name}.{fn_name}",
+                            "guarded by an admin/authority membership check "
+                            "(`is_admin`-shaped) that an unprivileged caller "
+                            "cannot satisfy; outside this attacker's surface"))
+            continue
+        declared.append(f"{module_name}.{fn_name}")
         guard_bound, pinned = _guard_relations(text, signers)
         bound = ({field.name for field in accounts.fields if _is_bound(field)}
                  | _singleton_pdas(accounts) | guard_bound)
@@ -887,11 +946,14 @@ def build_solana_target(report: Any,
             for field in accounts.fields
             if "mut" in getattr(field, "attrs", "")
         )
+        raw_fields = tuple(field.name for field in accounts.fields
+                           if _is_raw(field))
         cpi = _cpi_unchecked(fn, modules, accounts)
         if mut_fields or cpi:
             ops.append(AnchorOp(f"{module_name}.{fn_name}", mut_fields,
                                 cpi_unchecked=cpi,
-                                delegated=tuple(sorted(delegated.items()))))
+                                delegated=tuple(sorted(delegated.items())),
+                                raw_fields=raw_fields))
     if not ops:
         return None
     return SolanaTarget(tuple(ops), declared=tuple(declared),
