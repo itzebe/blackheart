@@ -777,9 +777,9 @@ favour. The arithmetic reader follows the file's imports for a constant
 `b0 + mulDiv(...)` as a rounding site whose reference is the same expression with
 the division exact; measured on the live Ethos tree that models `_computeB`,
 `getSignal` and `getPrice`, while the conversion functions stay fixed-point. On a
-real audited contract whose NatSpec states its rounding
-(`external:src/AdaptiveLMSRPricing.sol:97` in
-`trust-ethos/ethos-smart-contracts`) the claim is
+real audited contract whose NatSpec states its rounding (line 97 of
+AdaptiveLMSRPricing.sol in the trust-ethos/ethos-smart-contracts tree, which this
+repository does not carry) the claim is
 reported `NO_LEAD` with the reason, because its arithmetic is fixed-point
 (SD59x18) and the model cannot read it: the wall is named, not papered over.
 Measured on
