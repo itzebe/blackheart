@@ -280,6 +280,11 @@ def _claimed_direction(text: str) -> str:
     return ""
 
 
+#: The functions a "rounding favours the protocol" claim actually constrains.
+_CREDIT_ROLES = ("convert", "deposit", "withdraw", "preview", "redeem",
+                 "shares", "payout", "credit", "claim", "mint")
+
+
 def _math_witnesses(claim: Claim, root: Path) -> tuple[list[str], int]:
     """Run the exact-rational differential against the claim's own direction.
 
@@ -321,7 +326,13 @@ def _math_witnesses(claim: Claim, root: Path) -> tuple[list[str], int]:
             # one -- ``Math.mulDiv`` is how most DeFi states its rounding.
             divides = ("/" in body or "mulDiv" in body or "divRounding" in body
                        or "ceilDiv" in body or "mulDivRoundingUp" in body)
-            if function.name in named or (divides and len(candidates) < 6):
+            # "Rounding favours the protocol" constrains the conversions a user
+            # is credited through, not every helper in the file: a legitimate
+            # ceiling inside a fee path rounds up *in* the protocol's favour and
+            # judging it against the claim's direction would accuse it.
+            role = any(function.name.lower().startswith(prefix)
+                       for prefix in _CREDIT_ROLES)
+            if function.name in named or (role and divides and len(candidates) < 6):
                 candidates.append((surface.name, function.name))
     found: list[str] = []
     checked = 0

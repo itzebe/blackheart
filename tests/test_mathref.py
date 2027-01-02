@@ -596,3 +596,20 @@ contract Guard {
     )
     model = extract_function(str(source), "half", contract="Guard")
     assert not model.gaps, [g.construct + " " + g.detail for g in model.gaps]
+
+
+def test_an_imported_constant_is_read_and_an_embedded_division_is_the_reference():
+    """A protocol keeps ``WAD`` in its own file; the arithmetic reader follows it.
+
+    Both halves are load-bearing: without the imported constant the function is
+    unbound and unmodelled, and without the embedded rewrite a rounding site
+    inside ``b0 + mulDiv(...)`` has no reference to be judged against.
+    """
+    from blackheart.mathref import derive, source
+
+    path = "tests/fixtures/math_imported/ImportedMath.sol"
+    model = source.extract_function(path, "convertToB", contract="ImportedMath")
+    assert model.model is not None, model.reason
+    assert model.model.result == "b0 + mulDiv(alpha, supplySum, WAD)"
+    reference = derive.reference_ratio(model.model.result)
+    assert reference == "b0 + ((alpha) * (supplySum)) / (WAD)"

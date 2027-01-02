@@ -754,7 +754,14 @@ differential, with the claim's own direction as the property; `Math.mulDiv` and
 `Math.mulDivRoundingUp` are read as the division they perform (a `mulDiv` whose
 rounding argument is a variable stays a named gap), and only the contract that
 *publishes* the claim speaks for it -- judging a library's own ceiling helper
-against the vault's claim was a measured false positive on an honest twin. On a
+against the vault's claim was a measured false positive on an honest twin, and a
+rounding claim constrains the *credit* functions (convert/deposit/withdraw/...),
+never every helper, because a ceiling in a fee path rounds up in the protocol's
+favour. The arithmetic reader follows the file's imports for a constant
+(`WAD` lives in the protocol's own `MathConstants.sol`) and reads an embedded
+`b0 + mulDiv(...)` as a rounding site whose reference is the same expression with
+the division exact; measured on the live Ethos tree that models `_computeB`,
+`getSignal` and `getPrice`, while the conversion functions stay fixed-point. On a
 real audited contract whose NatSpec states its rounding
 (`external:src/AdaptiveLMSRPricing.sol:97` in
 `trust-ethos/ethos-smart-contracts`) the claim is

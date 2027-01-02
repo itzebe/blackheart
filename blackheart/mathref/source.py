@@ -972,6 +972,29 @@ def _helpers(surface) -> dict[str, Helper]:
     return helpers
 
 
+_IMPORT_RE = re.compile(
+    r"import\s*(?:\{[^}]*\}\s*from\s*)?[\"'](?P<path>[^\"']+)[\"']")
+
+
+def _imported_constants(source: Path, text: str) -> list[tuple[str, int]]:
+    """File-level integer constants declared by a file this one imports."""
+    found: list[tuple[str, int]] = []
+    for match in _IMPORT_RE.finditer(text):
+        relative = match.group("path")
+        if not relative.startswith("."):
+            continue
+        candidate = (source.parent / relative).resolve()
+        if not candidate.is_file():
+            continue
+        try:
+            imported = candidate.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        table = _constants(imported)
+        found.extend(sorted(table.items()))
+    return found
+
+
 def extract_function(path: str, function: str, *, contract: str = "",
                      params: Optional[dict[str, tuple[int, ...]]] = None,
                      invariants: tuple[MathInvariant, ...] = (),
@@ -1009,6 +1032,11 @@ def extract_function(path: str, function: str, *, contract: str = "",
     bodies = [candidate.body for surface in surfaces
               for candidate in surface.functions if candidate.body]
     constants_table = _constants(_without_bodies(text, bodies), constants)
+    # A constant this file *imports* is as readable as one it declares: a
+    # protocol keeps `WAD` in its own MathConstants.sol, and an unresolved name
+    # made every function that scales by it unmodelled.
+    for imported in _imported_constants(source, text):
+        constants_table.setdefault(imported[0], imported[1])
     # A name a function declares locally is never a constant, even when the
     # body text did not strip cleanly: a frozen local would be a silent model.
     locals_declared: set[str] = set()

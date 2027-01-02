@@ -74,9 +74,20 @@ _MULDIV_RATIO = re.compile(
     r"\s*(?P<d>[^,()]+?)\s*\)$")
 
 
+_MULDIV_EMBEDDED = re.compile(
+    r"mulDiv(?:RoundingUp)?\s*\(\s*([^,()]+?)\s*,\s*([^,()]+?)\s*,\s*([^,()]+?)\s*\)")
+
+
 def reference_ratio(result: str) -> Optional[str]:
     """The plain ratio the code's result biases, or ``None`` for another shape."""
     text = (result or "").strip()
+    # ``b0 + mulDiv(alpha, supplySum, WAD)`` states its rounding *inside* a
+    # larger expression: the reference is that same expression with the division
+    # exact, which is what makes the bias visible.
+    embedded = _MULDIV_EMBEDDED.sub(
+        lambda m: f"(({m.group(1)}) * ({m.group(2)})) / ({m.group(3)})", text)
+    if embedded != text:
+        return embedded
     muldiv = _MULDIV_RATIO.match(text)
     if muldiv:
         return (f"{muldiv.group('a').strip()} * {muldiv.group('b').strip()} / "
