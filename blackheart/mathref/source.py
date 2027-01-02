@@ -290,6 +290,35 @@ def _yul_steps(block: str, known: set[str]) -> list:
     return _YulParser(block, known).program()
 
 
+_LIB_CALL = re.compile(r"\b(?P<lib>[A-Za-z_]\w*)\.(?P<fn>mulDiv|mulDivRoundingUp|"
+                       r"divRoundingUp|divRoundingDown|min|max)\s*\(")
+_MULDIV4 = re.compile(
+    r"\b(?P<lib>[A-Za-z_]\w*)\.mulDiv\s*\(\s*(?P<a>[^;]+?)\s*,\s*(?P<b>[^;]+?)\s*,"
+    r"\s*(?P<d>[^;]+?)\s*,\s*(?P<round>[A-Za-z_.\w]+)\s*\)")
+
+
+def _normalise_library_calls(text: str) -> str:
+    """``Math.mulDiv(a, b, d)`` is the arithmetic library's own name for ``a*b/d``.
+
+    ``mulDiv`` is where DeFi states its rounding, and the evaluator already
+    implements it with the library's exact semantics, so the only thing missing
+    was the ``Math.`` prefix that made the call an unbound identifier. A call
+    whose rounding argument is a *variable* is left alone: the direction is the
+    parameter's, and guessing one would invent a model.
+    """
+    def four(match: re.Match) -> str:
+        round_name = match.group("round").lower()
+        args = f"{match.group('a')}, {match.group('b')}, {match.group('d')}"
+        if round_name.endswith("ceil"):
+            return f"mulDivRoundingUp({args})"
+        if round_name.endswith("floor"):
+            return f"mulDiv({args})"
+        return match.group(0)
+
+    text = _MULDIV4.sub(four, text)
+    return _LIB_CALL.sub(lambda m: m.group("fn") + "(", text)
+
+
 def _normalise_helper(body: str) -> str:
     """A ceiling written as ``(x + y - 1) / y`` is ``divRoundingUp(x, y)``.
 
@@ -1021,7 +1050,7 @@ def extract_function(path: str, function: str, *, contract: str = "",
     # read -- ``totalAssets()`` over a token balance is the common one. The caller
     # cannot see its value, so it joins the sweep under its own name instead of
     # resolving to a helper that raises at run time (a crash, not a verdict).
-    body = fn.body or ""
+    body = _normalise_library_calls(fn.body or "")
     state_reads = _state_read_functions(chosen, function, known, constants_table)
     for name in state_reads:
         body = re.sub(rf"\b{re.escape(name)}\s*\(\s*\)", name, body)

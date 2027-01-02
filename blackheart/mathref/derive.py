@@ -68,9 +68,19 @@ _ROUND_UP_SUB = re.compile(
 _ROUND_DOWN = re.compile(r"^(?P<num>.+?)\s*/\s*(?P<den>[A-Za-z_]\w*)$")
 
 
+#: ``mulDiv(a, b, d)`` and its ceiling sibling: the plain ratio is ``a * b / d``.
+_MULDIV_RATIO = re.compile(
+    r"^(?:mulDiv|mulDivRoundingUp)\s*\(\s*(?P<a>[^,]+?)\s*,\s*(?P<b>[^,]+?)\s*,"
+    r"\s*(?P<d>[^,()]+?)\s*\)$")
+
+
 def reference_ratio(result: str) -> Optional[str]:
     """The plain ratio the code's result biases, or ``None`` for another shape."""
     text = (result or "").strip()
+    muldiv = _MULDIV_RATIO.match(text)
+    if muldiv:
+        return (f"{muldiv.group('a').strip()} * {muldiv.group('b').strip()} / "
+                f"{muldiv.group('d').strip()}")
     for pattern in (_ROUND_UP_ADD, _ROUND_UP_SUB, _ROUND_DOWN):
         match = pattern.match(text)
         if match:

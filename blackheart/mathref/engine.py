@@ -294,10 +294,23 @@ def run_math(model: MathModel, *, budget: int = DEFAULT_BUDGET,
                 attribution = ALGORITHM
             else:
                 attribution = INTEGER_ONLY
+            # A rounding witness must quote the reference it was judged against.
+            # The exact run's own result is the code's formula evaluated exactly,
+            # so quoting it read as "1 against 1.000000000000000000002" -- numbers
+            # that contradict the verdict beside them.
+            reported: Any = exact_value
+            if inv.kind == "rounding" and inv.other and exact_env is not None:
+                try:
+                    reported = Evaluator(
+                        mode=EXACT, constants=model.constants,
+                        helpers=model.helpers, wrap=model.wrap,
+                        signed=model.signed).evaluate(_parse(inv.other), exact_env)
+                except (MathRevert, Unsupported, Unknown, ZeroDivisionError):
+                    reported = exact_value
             witnesses.append(MathWitness(
                 inv_id=inv.inv_id, title=inv.title, attribution=attribution,
                 params=dict(assignment), int_value=int_value,
-                exact_value=(exact_value if exact_value is not None else "unavailable"),
+                exact_value=(reported if reported is not None else "unavailable"),
                 detail=detail))
             if len(witnesses) >= MAX_WITNESSES:
                 break

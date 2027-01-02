@@ -741,7 +741,18 @@ of "only X may move funds": a payout that reads a per-caller claim or compares t
 caller to an authority is guarded -- even when the model could not lower that check
 into a guard -- and a payout that consults nothing about its caller pays anyone.
 It is measured from the rest state **and** a funded one, because a vault holds
-nothing before it is funded and every payout would otherwise move zero. Measured on
+nothing before it is funded and every payout would otherwise move zero. A claim that states a **rounding direction** is executed by the exact-rational
+differential, with the claim's own direction as the property; `Math.mulDiv` and
+`Math.mulDivRoundingUp` are read as the division they perform (a `mulDiv` whose
+rounding argument is a variable stays a named gap), and only the contract that
+*publishes* the claim speaks for it -- judging a library's own ceiling helper
+against the vault's claim was a measured false positive on an honest twin. On a
+real audited contract whose NatSpec states its rounding
+(`external:src/AdaptiveLMSRPricing.sol:97` in
+`trust-ethos/ethos-smart-contracts`) the claim is
+reported `NO_LEAD` with the reason, because its arithmetic is fixed-point
+(SD59x18) and the model cannot read it: the wall is named, not papered over.
+Measured on
 `tests/fixtures/claimed_safe`, where two trees publish identical comments and
 differ by one guard: `ClaimedVault` **BROKEN** on 3 claims (evidence names the
 unguarded `sweep`), `HonestVault` **HOLDS_IN_BOUND** on 2. Exit 0 broken, 1 held,

@@ -56,6 +56,15 @@ about its own safety prints *"no claim found ... this is not a clean tree"*.
   `guard`. A payout that consults nothing about its caller pays anyone. Measured
   from the rest state **and** from a funded one, because a vault holds nothing
   before it is funded and every payout would otherwise move zero.
+- **`math`** -- the exact-rational differential, for a claim that states a
+  **rounding direction**. The claim's own direction is the property: "a deposit
+  never mints more shares than the exact ratio" means the integer result must be
+  at most `a*s/t`. The engine runs the contract's own integer arithmetic beside
+  an exact `Fraction` reference and reports the input where the result took the
+  other direction. `Math.mulDiv` and `Math.mulDivRoundingUp` are read as the
+  division they perform -- the spelling most DeFi uses -- while a `mulDiv` whose
+  rounding argument is a *variable* is left unmodelled, because the direction is
+  the parameter's and guessing it would invent a model.
 - **`model:<family>`** -- the bounded-exhaustive certifier over the invariant
   families the claim implies (`authorization`, `conservation`, `solvency`, `cap`,
   `unique-binding`), at the depth and budget printed with the verdict.
@@ -73,6 +82,10 @@ code differs by one guard:
 |---|---|---|
 | `ClaimedVault.sol` -- `sweep(address)` has no guard | 3 | **BROKEN**, evidence `ClaimedVault.sweep moves 200 of the contract's value with no guard` |
 | `HonestVault.sol` -- `sweep` requires `msg.sender == owner` | 2 | **HOLDS_IN_BOUND** |
+| `RoundingVault.sol` -- claims floor, computes `(a*s + t - 1) / t` | 1 | **BROKEN**: `convertToShares(assets=1) returned 1 where the exact ratio is 3/1000000000000000000000` |
+| `HonestRoundingVault.sol` -- the same claim, `(a*s) / t` | 1 | **HOLDS_IN_BOUND** |
+| `MulDivVault.sol` -- the same claim, `Math.mulDivRoundingUp` | 1 | **BROKEN** (attribution `integer-vs-exact`) |
+| `HonestMulDivVault.sol` -- `Math.mulDiv` | 1 | **HOLDS_IN_BOUND** |
 
 That is the whole property: the same published claim, false in one tree and true in
 the other, and the layer tells them apart.

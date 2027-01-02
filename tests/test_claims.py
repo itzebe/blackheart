@@ -135,3 +135,41 @@ def test_a_static_rule_finding_nothing_is_not_a_bounded_negative():
                   kind="ORACLE", subject=("price", "oracle"))
     instruments = adapt(claim, models={}, stack=())
     assert instruments and all(not i.name in EXECUTABLE for i in instruments)
+
+
+def test_a_rounding_claim_is_broken_by_the_direction_it_states():
+    """The claim says "rounds down"; the code rounds up. That is the witness."""
+    report = audit(FIXTURES / "RoundingVault.sol")
+    broken = [v for v in report.verdicts if v.verdict == "BROKEN"]
+    assert broken, report.render()
+    assert "math" in broken[0].instrument
+    assert "convertToShares" in " ".join(broken[0].evidence)
+
+
+def test_a_rounding_claim_that_holds_is_not_accused():
+    report = audit(FIXTURES / "HonestRoundingVault.sol")
+    assert [v.verdict for v in report.verdicts] == ["HOLDS_IN_BOUND"]
+
+
+def test_the_library_call_is_the_division_it_performs():
+    """``Math.mulDivRoundingUp`` is a ceiling, and the claim says it floors."""
+    report = audit(FIXTURES / "MulDivVault.sol")
+    broken = [v for v in report.verdicts if v.verdict == "BROKEN"]
+    assert broken, report.render()
+    assert "convertToShares" in " ".join(broken[0].evidence)
+    # ... and the honest spelling of the same claim is not accused.
+    honest = audit(FIXTURES / "HonestMulDivVault.sol")
+    assert [v.verdict for v in honest.verdicts] == ["HOLDS_IN_BOUND"]
+
+
+def test_a_library_helper_is_not_the_contract_that_published_the_claim():
+    """Judging ``Math.mulDivRoundingUp`` against the vault's claim is a false hit.
+
+    The library's ceiling is not the protocol's conversion, so the audit must
+    never report the helper as the broken claim -- measured as a false positive
+    on the honest twin before the candidate set was restricted.
+    """
+    for name in ("MulDivVault.sol", "HonestMulDivVault.sol"):
+        report = audit(FIXTURES / name)
+        for verdict in report.verdicts:
+            assert "Math.mulDivRoundingUp(a=" not in " ".join(verdict.evidence)

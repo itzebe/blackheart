@@ -265,6 +265,107 @@ def _scan_leads(root: Path, categories: Iterable[str]) -> list[str]:
     return leads[:5]
 
 
+def _claimed_direction(text: str) -> str:
+    """The rounding direction the claim itself states, when it states one."""
+    low = text.casefold()
+    if any(phrase in low for phrase in ("rounds down", "round down", "rounds to free",
+                                        "never to a credit", "never credits more",
+                                        "rounds against the user", "favours the protocol",
+                                        "favors the protocol", "in favour of the protocol",
+                                        "in favor of the protocol")):
+        return "down"
+    if any(phrase in low for phrase in ("rounds up", "round up", "rounds in the "
+                                        "protocol's favour by charging")):
+        return "up"
+    return ""
+
+
+def _math_witnesses(claim: Claim, root: Path) -> tuple[list[str], int]:
+    """Run the exact-rational differential against the claim's own direction.
+
+    A rounding claim is a statement about *which way* a division moves. The
+    instrument executes the contract's own integer arithmetic beside an exact
+    ``Fraction`` reference over the same model, so the witness is the input where
+    the integer result took the other direction -- not a style opinion about the
+    formula.
+    """
+    import dataclasses
+
+    from ..mathref import derive, engine, source
+
+    path = root / claim.file if root.is_dir() else root
+    if not path.is_file():
+        return [], 0
+    direction = _claimed_direction(claim.text)
+    try:
+        surfaces = __import__("blackheart.ingest.solidity", fromlist=["scan_source"]) \
+            .scan_source(path.read_text(errors="ignore"), path.name)
+    except Exception:  # noqa: BLE001 -- an unreadable file is no witness
+        return [], 0
+    named = {word for word in __import__("re").findall(r"[A-Za-z_][A-Za-z0-9_]{2,}",
+                                                      claim.text)}
+    candidates: list[tuple[str, str]] = []
+    for surface in surfaces:
+        # Only the contract that publishes the claim speaks for it. A library's
+        # own ceiling helper is not the protocol's conversion, and judging it
+        # against the claim's direction accuses an honest contract.
+        if getattr(surface, "kind", "contract") != "contract":
+            continue
+        for function in surface.functions:
+            if getattr(function, "visibility", "public") not in ("external", "public"):
+                continue
+            if getattr(function, "declaration_only", False):
+                continue
+            body = getattr(function, "body", "") or ""
+            # A rounding site is a division, or the library call that performs
+            # one -- ``Math.mulDiv`` is how most DeFi states its rounding.
+            divides = ("/" in body or "mulDiv" in body or "divRounding" in body
+                       or "ceilDiv" in body or "mulDivRoundingUp" in body)
+            if function.name in named or (divides and len(candidates) < 6):
+                candidates.append((surface.name, function.name))
+    found: list[str] = []
+    checked = 0
+    seen: set[str] = set()
+    for contract, function in candidates[:6]:
+        if function in seen:
+            continue
+        seen.add(function)
+        try:
+            model = source.extract_function(str(path), function, contract=contract)
+        except Exception:  # noqa: BLE001
+            continue
+        if getattr(model, "model", None) is None:
+            continue
+        inner = model.model
+        invariant = derive.derived_invariant(function, inner)
+        if invariant is None and direction:
+            reference = derive.reference_ratio(inner.result)
+            if reference:
+                from ..mathref.model import MathInvariant
+
+                invariant = MathInvariant(
+                    inv_id=f"{function.lower()}-rounds-{direction}",
+                    title=f"{function} rounds {direction} (the claim's own direction)",
+                    kind="rounding", expr=inner.result, other=reference,
+                    direction=direction)
+        if invariant is None:
+            continue
+        if direction and invariant.direction != direction:
+            invariant = dataclasses.replace(invariant, direction=direction)
+        try:
+            result = engine.run_math(engine.with_invariants(inner, (invariant,)))
+        except Exception:  # noqa: BLE001
+            continue
+        checked += 1
+        for witness in getattr(result, "witnesses", ()) or ():
+            args = ", ".join(f"{k}={v}" for k, v in sorted(witness.params.items()))
+            found.append(
+                f"{contract}.{function}({args}) returned {witness.int_value} where the "
+                f"exact ratio is {witness.exact_value} ({witness.attribution}); the "
+                f"claim says it rounds {direction or 'as stated'}")
+    return found, checked
+
+
 def _asymmetries(root: Path) -> list[str]:
     from ..ingest.guard_asymmetry import scan_tree as scan_asymmetries
 
@@ -322,6 +423,17 @@ def audit(root: str | Path, *, docs: Iterable[str | Path] = (), depth: int = 2,
                 evidence.extend(found)
                 bound_parts.append(f"certified to depth {depth} "
                                    f"(<= {budget} sequences)")
+            elif instrument.name == "math":
+                witnesses, checked = _math_witnesses(
+                    claim, path if path.is_dir() else path.parent)
+                if checked:
+                    executed = True
+                    bound_parts.append(f"math: {checked} function(s) swept")
+                    evidence.extend(witnesses)
+                else:
+                    bound_parts.append(
+                        "math: no function in this file could be read into an "
+                        "arithmetic model, so the claim was not executed")
             elif instrument.name == "asymmetry":
                 if asymmetries is None:
                     asymmetries = _asymmetries(path if path.is_dir() else path.parent)

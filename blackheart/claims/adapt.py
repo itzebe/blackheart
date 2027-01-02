@@ -105,6 +105,12 @@ def adapt(claim: Claim, *, models: dict[str, Any], stack: Iterable[str] = ()
             "a guarded writer beside an unguarded writer of the same authority "
             "slot is the claim failing on one path", True))
 
+    if claim.kind == "ROUNDING":
+        instruments.append(Instrument(
+            "math",
+            "the exact-rational differential: the claim states a rounding "
+            "direction, and the integer run either takes it or does not", True))
+
     categories = _KIND_CATEGORIES.get(claim.kind, ())
     if categories:
         instruments.append(Instrument(
