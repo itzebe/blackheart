@@ -55,10 +55,14 @@ permissions:
 jobs:
   gate:
     # A `workflow_run` for a push to main is the rescue path's business, not the
-    # merge path's: there is no pull request to merge.
+    # merge path's: there is no pull request to merge. A schedule (or a manual
+    # dispatch) has no head to decide either, but it *does* sweep -- and a job
+    # condition that skipped it made the sweep a step nobody ever ran.
     if: >-
       (github.event_name == 'pull_request') ||
-      (github.event_name == 'workflow_run' && github.event.workflow_run.event != 'push')
+      (github.event_name == 'workflow_run' && github.event.workflow_run.event != 'push') ||
+      (github.event_name == 'schedule') ||
+      (github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
