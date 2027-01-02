@@ -32,7 +32,7 @@ import time
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace as _replace
 
-from . import store_paths
+from . import failure, store_paths
 import tempfile
 from pathlib import Path
 from typing import Any, Callable, Iterator, Optional
@@ -1493,8 +1493,9 @@ def run_pipeline(config: PipelineConfig) -> PipelineResult:
         return result
     except Exception as exc:  # noqa: BLE001 -- report a build failure honestly
         result.status = "ERROR"
-        result.reasons = [f"{type(exc).__name__}: {exc}"]
-        _stage(result, "model", "ERROR", result.reasons[0])
+        result.reasons = [failure.describe(exc)]
+        _stage(result, "model", "ERROR", result.reasons[0],
+               {"traceback": failure.detail(exc)})
         return result
 
     result.model = model.to_dict()
@@ -3123,8 +3124,9 @@ def _run_protocol_source_pipeline(
         return result
     except Exception as exc:  # noqa: BLE001
         result.status = "ERROR"
-        result.reasons = [f"{type(exc).__name__}: {exc}"]
-        _stage(result, "model", "ERROR", result.reasons[0])
+        result.reasons = [failure.describe(exc)]
+        _stage(result, "model", "ERROR", result.reasons[0],
+               {"traceback": failure.detail(exc)})
         return result
 
     _apply_model_config(target, config)
@@ -3277,8 +3279,9 @@ def _run_protocol_source_pipeline(
         return result
     except Exception as exc:  # noqa: BLE001
         result.status = "ERROR"
-        result.reasons = [f"{type(exc).__name__}: {exc}"]
-        _stage(result, "certify", "ERROR", result.reasons[0])
+        result.reasons = [failure.describe(exc)]
+        _stage(result, "certify", "ERROR", result.reasons[0],
+               {"traceback": failure.detail(exc)})
         return result
 
     if not cert.broke:
@@ -4234,8 +4237,9 @@ def _run_source_pipeline(config: PipelineConfig) -> PipelineResult:
         return result
     except Exception as exc:  # noqa: BLE001
         result.status = "ERROR"
-        result.reasons = [f"{type(exc).__name__}: {exc}"]
-        _stage(result, "model", "ERROR", result.reasons[0])
+        result.reasons = [failure.describe(exc)]
+        _stage(result, "model", "ERROR", result.reasons[0],
+               {"traceback": failure.detail(exc)})
         return result
 
     _apply_model_config(target, config)
@@ -4394,8 +4398,9 @@ def _run_source_pipeline(config: PipelineConfig) -> PipelineResult:
         return result
     except Exception as exc:  # noqa: BLE001
         result.status = "ERROR"
-        result.reasons = [f"{type(exc).__name__}: {exc}"]
-        _stage(result, "certify", "ERROR", result.reasons[0])
+        result.reasons = [failure.describe(exc)]
+        _stage(result, "certify", "ERROR", result.reasons[0],
+               {"traceback": failure.detail(exc)})
         return result
 
     if not cert.broke:
