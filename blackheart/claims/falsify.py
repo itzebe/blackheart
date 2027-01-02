@@ -322,7 +322,7 @@ def _get_path(state: Any, path: tuple) -> Any:
 
 
 def _set_path(state: dict, path: tuple, value: Any) -> None:
-    node = state
+    node: Any = state
     for key in path[:-1]:
         node = node.get(key)
         if not isinstance(node, dict):
@@ -344,7 +344,7 @@ def _domain_combos(op: Any, *, zero_first: bool = True) -> list[dict]:
     the claim as holding over an argument that cannot move anything.
     """
     domain = getattr(op, "param_domain", {}) or {}
-    combos = [{}]
+    combos: list[dict] = [{}]
     for param in sorted(domain):
         declared = list(domain.get(param) or ())
         if zero_first:

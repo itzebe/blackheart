@@ -223,8 +223,12 @@ def _claims_from_text(text: str, *, file: str, first_line: int,
     return claims
 
 
-def _comment_blocks(source: str) -> Iterable[tuple[str, int]]:
-    """Contiguous runs of comment lines, with the line they start on."""
+def _comment_blocks(source: str) -> Iterable[tuple[str, int, int]]:
+    """Contiguous runs of comment lines: (text, first line, last line).
+
+    The last line is what lets a claim that names no value bind to the declaration
+    its block annotates.
+    """
     run: list[str] = []
     start = 0
     for number, line in enumerate(source.splitlines(), start=1):
