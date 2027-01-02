@@ -1188,3 +1188,22 @@ def test_an_id_above_a_wrapped_title_reads_from_its_severity_status_line():
     assert len(issues) == 1, [i.text for i in issues]
     assert issues[0].text.startswith("ACC-L6"), issues[0].text
     assert "CPI pipeline reverts" in issues[0].text, issues[0].text
+
+
+def test_a_wrapped_heading_finds_its_severity_on_a_later_line():
+    """OffsideLabs wraps the heading and prints `Severity: Critical Status: Fixed`.
+
+    The evidence was read from the first non-empty line only, which is the
+    heading's own second line ("Validation"), so the finding was dropped -- the
+    report's Critical went into no corpus at all.
+    """
+    text = (
+        "Findings\n"
+        "4.1 Vulnerability in Exchange Rate Calculation Due to\n"
+        "Missing Account Validation\n"
+        "Severity: Critical Status: Fixed\n"
+        "Target: Smart Contract Category: Data Validation\n"
+    )
+    issues = extract_known_issues(text, kind="audit")
+    assert len(issues) == 1, [i.text for i in issues]
+    assert "Vulnerability" in issues[0].text, issues[0].text

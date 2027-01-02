@@ -923,10 +923,18 @@ def extract_known_issues(
         line = lines[index].strip()
 
         def severity_follows() -> bool:
-            following = next((text.strip() for text in lines[index + 1:index + 4]
-                              if text.strip()), "")
-            return (following.lower().startswith("severity")
-                    or _AUDIT_SEVERITY_WORD.match(following) is not None)
+            # The evidence sits under the *heading*, which a PDF reduction wraps:
+            # OffsideLabs prints "4.1 Vulnerability in ..." over two lines and
+            # only then "Severity: Critical Status: Fixed". Reading the first
+            # non-empty line alone found no evidence and dropped the finding.
+            for text in lines[index + 1:index + 5]:
+                text = text.strip()
+                if not text:
+                    continue
+                if (text.lower().startswith("severity")
+                        or _AUDIT_SEVERITY_WORD.match(text) is not None):
+                    return True
+            return False
 
         match = _AUDIT_ENTRY_HEADING.match(line)
         if match is not None:
