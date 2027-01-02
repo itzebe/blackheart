@@ -57,6 +57,22 @@ program the rules must be read in a browser before a routing is acted on.
 `tests/test_vrp.py` pins both directions: a rendered shell is not substantive, and
 a prose rules document is.
 
+### Reading a sheet that only exists after JavaScript
+
+`--fetch-policy <program> --render` takes a second reading through a real browser
+(`chromium --dump-dom`, the same optional browser the web capture uses) when the
+fetch is not substantive. The fetched bytes stay the **integrity authority** —
+the SHA-256 a `--policy-ref` is checked against — and the browser-rendered prose
+is stored beside them as `rendered_text`, carrying what a reader could actually
+read. On the AI VRP page that is the difference between 58 characters (the title)
+and ~22,900 characters of rules, so scope, tiers and exclusions become readable
+and the snapshot verifies as `rule text present: yes`.
+
+A render that cannot run is recorded as `render_detail` and leaves the snapshot
+unreadable; it never reads as a page with no rules. A page that already carries
+readable rules is not rendered again — the browser is spent only where it is
+needed.
+
 Every program names its **own** official document. Nine programs sharing one URL
 is a claim about a page, not a citation, and `tests/test_vrp.py` fails if two
 programs ever share a URL again.

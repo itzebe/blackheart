@@ -255,3 +255,106 @@ def test_an_unreadable_snapshot_still_verifies_its_integrity(tmp_path) -> None:
     }), encoding="utf-8")
     ok2, why2 = policy_store.verify_reference(f"ai-vrp:{digest[:16]}", store=tmp_path)
     assert not ok2 and "does not match its recorded digest" in why2
+
+
+# --- a rendered reading is what makes a client-rendered policy usable ----------
+
+
+class _FakeResponse:
+    status = 200
+
+    def __init__(self, body: bytes) -> None:
+        self._body = body
+
+    def read(self, _n: int = -1) -> bytes:
+        return self._body
+
+    def geturl(self) -> str:
+        return "https://bughunters.google.com/about/rules/google-friends/ai-vulnerability-reward-program-rules"
+
+    def __enter__(self) -> "_FakeResponse":
+        return self
+
+    def __exit__(self, *_exc: object) -> bool:
+        return False
+
+
+def _rendered_rules() -> str:
+    """The prose a browser reads from the AI VRP page, as visible text."""
+    return policy_store.visible_text(_RULES_DOCUMENT)
+
+
+def test_a_rendered_reading_makes_a_shell_readable() -> None:
+    """The fetch is a shell; the reading through a browser is the policy."""
+    snapshot = policy_store.PolicySnapshot(
+        program="ai-vrp", policy_url="https://example.com/rules",
+        final_url="https://example.com/rules", retrieved_at="2026-01-01T00:00:00Z",
+        status=200, sha256="0" * 64, size=len(_RENDERED_SHELL), text=_RENDERED_SHELL,
+        rendered_text=_rendered_rules(), render_detail="rendered 1 bytes of DOM")
+
+    assert snapshot.rendered is True
+    assert snapshot.substantive is True
+    assert "in scope" in snapshot.visible_text
+
+
+def test_the_rendered_reading_travels_with_the_stored_snapshot(tmp_path) -> None:
+    """A verification that cannot see the reading reports readable rules as unreadable."""
+    snapshot = policy_store.PolicySnapshot(
+        program="ai-vrp", policy_url="https://example.com/rules",
+        final_url="https://example.com/rules", retrieved_at="2026-01-01T00:00:00Z",
+        status=200, sha256=hashlib.sha256(_RENDERED_SHELL.encode()).hexdigest(),
+        size=len(_RENDERED_SHELL), text=_RENDERED_SHELL,
+        rendered_text=_rendered_rules(), render_detail="rendered")
+
+    dumped = snapshot.to_dict()
+    assert dumped["rendered_text"] == _rendered_rules()
+
+    (tmp_path / "ai-vrp.json").write_text(json.dumps(dumped), encoding="utf-8")
+    ok, why = policy_store.verify_reference(
+        f"ai-vrp:{snapshot.sha256[:16]}", store=tmp_path)
+    assert ok and "rule text present: yes" in why
+
+
+def test_fetch_renders_only_when_the_fetch_is_a_shell(monkeypatch, tmp_path) -> None:
+    calls: list[str] = []
+
+    def _dump(url: str, **_kw: object) -> tuple[str, str]:
+        calls.append(url)
+        return _RULES_DOCUMENT, "rendered"
+
+    monkeypatch.setattr("blackheart.web.js_runtime.dump_dom", _dump)
+    monkeypatch.setattr(policy_store.urllib.request, "urlopen",
+                        lambda *_a, **_kw: _FakeResponse(_RENDERED_SHELL.encode()))
+
+    shell = policy_store.fetch_policy("ai-vrp", "https://example.com/rules",
+                                      store=tmp_path, render=True)
+    assert calls == ["https://bughunters.google.com/about/rules/google-friends/ai-vulnerability-reward-program-rules"]
+    assert shell.substantive is True and shell.rendered is True
+
+    # A page that already carries readable rules is not rendered again.
+    calls.clear()
+    monkeypatch.setattr(policy_store.urllib.request, "urlopen",
+                        lambda *_a, **_kw: _FakeResponse(_RULES_DOCUMENT.encode()))
+    plain = policy_store.fetch_policy("ai-vrp", "https://example.com/rules",
+                                      store=tmp_path, render=True)
+    assert calls == [] and plain.substantive is True and plain.rendered is False
+
+
+def test_a_render_that_cannot_run_is_recorded_not_silent(monkeypatch, tmp_path) -> None:
+    monkeypatch.setattr("blackheart.web.js_runtime.dump_dom",
+                        lambda *_a, **_kw: ("", "no browser to render the page: none"))
+    monkeypatch.setattr(policy_store.urllib.request, "urlopen",
+                        lambda *_a, **_kw: _FakeResponse(_RENDERED_SHELL.encode()))
+
+    snapshot = policy_store.fetch_policy("ai-vrp", "https://example.com/rules",
+                                         store=tmp_path, render=True)
+    assert snapshot.substantive is False
+    assert "no browser" in snapshot.render_detail
+
+
+def test_dump_dom_refuses_without_a_browser(monkeypatch) -> None:
+    from blackheart.web import js_runtime
+
+    monkeypatch.setattr(js_runtime, "chromium_ready", lambda *_a, **_kw: (False, "absent"))
+    dom, why = js_runtime.dump_dom("https://example.com")
+    assert dom == "" and "no browser to render the page" in why
