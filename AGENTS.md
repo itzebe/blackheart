@@ -568,13 +568,21 @@ transcript:
 - **open** (`auto-pr.yml`): a pushed branch gets its pull request from its own
   head commit, and the `ci` run that gates it is started *by name*, because a
   pull request opened with `GITHUB_TOKEN` raises no `pull_request` event -- the
-  run would otherwise never exist and the pull request would wait forever;
+  run would otherwise never exist and the pull request would wait forever. The
+  dispatch is keyed to the **head commit**, so every later push re-gates its own
+  head too (the second push used to open nothing and start nothing, so its head
+  waited for a run that could not exist), a head that already has a run is left
+  alone, and a dispatch that fails is a `REFUSE`. In `ci.yml` every gate after
+  the install carries `if: !cancelled()`, so a red lint step no longer ends the
+  job and hides mypy, the suite and the other gates behind it;
 - **merge** (`auto-merge.yml`): a pull request merges itself when `ci` on its own
   head is green, its head is a branch in this repository (a fork is refused),
   it is not a draft, it carries no `no-automerge` veto and no finding or
   submission artifact, and the merge names the head it verified. The gate fires
   on `pull_request` *and* on `workflow_run`, which is what lets a bot-opened pull
-  request reach it;
+  request reach it, and a `WAIT` or `REFUSE` reason is written onto the pull
+  request itself -- once, marked as the gate's own -- because an instruction only
+  a person can carry out ("mark it ready") is useless in a workflow log;
 - **rescue** (`rescue-main.yml`): a red `main` repairs itself. The failing head
   is re-run once (a flake is not a breakage); if it fails again and its parent's
   `ci` was green, the commit is **reverted** through its own pull request rather

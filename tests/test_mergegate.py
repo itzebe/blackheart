@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 from datetime import datetime, timezone
+from pathlib import Path
 
 import pytest
 
@@ -727,3 +728,148 @@ def test_the_sweep_merges_no_more_than_its_cap_in_one_run():
     assert decisions[42].merged_here
     assert not decisions[43].merged_here
     assert not [c for c in transcript.calls if "pr merge 43" in " ".join(c)]
+
+
+# ---------------------------------------------------------------------------
+# The second push: a branch that already has its pull request
+# ---------------------------------------------------------------------------
+
+
+def _second_push(runs="[]", dispatch=Completed(0, "", "")):
+    """A push to a branch whose pull request is already open."""
+    return Transcript([
+        ("git/ref/heads/feature/x", Completed(0, json.dumps({"object": {"sha": "b" * 40}}))),
+        ("commits/" + "b" * 40, Completed(0, json.dumps({"commit": {"message": "a second push"}}))),
+        ("pr list", Completed(0, json.dumps([{"number": 42}]))),
+        ("pr view 42", Completed(0, json.dumps(_gh_payload(headRefOid="b" * 40)))),
+        ("run list", Completed(0, runs)),
+        ("workflow run ci", dispatch),
+    ])
+
+
+def test_a_second_push_starts_the_run_that_will_gate_its_new_head():
+    """Measured: two pull requests sat pending until `gh workflow run ci` was typed.
+
+    A push made with the repository's token raises no `pull_request` event, so a
+    branch that already had its pull request got no run for its new head. The
+    dispatch must therefore happen for the push, not only for the opening.
+    """
+    transcript = _second_push()
+    decision = mergegate.open_pull_request_for(Gh("o/r", transcript), branch="feature/x")
+    assert decision.action == NOOP
+    assert not transcript.called("pr create")
+    assert transcript.called("workflow run ci")
+    assert "started ci for the new head" in decision.reason
+
+
+def test_a_head_that_already_has_a_run_is_not_dispatched_again():
+    """Re-running `auto-pr` must not spend the CI twice on one commit."""
+    runs = json.dumps([{"databaseId": 7, "event": "push", "status": "in_progress",
+                        "conclusion": None, "headSha": "b" * 40}])
+    transcript = _second_push(runs=runs)
+    decision = mergegate.open_pull_request_for(Gh("o/r", transcript), branch="feature/x")
+    assert decision.action == NOOP
+    assert not transcript.called("workflow run ci")
+
+
+def test_a_dispatch_that_fails_is_a_refusal_not_a_note():
+    """A run that never started is a head that will never be gated."""
+    transcript = _second_push(dispatch=Completed(1, "", "gh: workflow not found"))
+    decision = mergegate.open_pull_request_for(Gh("o/r", transcript), branch="feature/x")
+    assert decision.action == REFUSE
+    assert "starting ci for the new head failed" in decision.reason
+    assert "workflow not found" in decision.reason
+
+
+# ---------------------------------------------------------------------------
+# The reason reaches the person who has to act on it
+# ---------------------------------------------------------------------------
+
+
+def test_the_gate_tells_a_draft_pull_request_why_it_is_waiting():
+    """The answer used to live only in the workflow log."""
+    comment = Completed(0, "https://github.com/o/r/pull/42#issuecomment-1")
+    transcript = Transcript([
+        ("pr view 42 --repo o/r --json comments", Completed(0, "[]")),
+        ("pr view 42", Completed(0, json.dumps(_gh_payload(isDraft=True)))),
+        ("run list", Completed(0, json.dumps([{"databaseId": 7, "event": "pull_request",
+                                               "status": "completed", "conclusion": "success",
+                                               "headSha": "a" * 40}]))),
+        ("pr comment", comment),
+    ])
+    decision = mergegate.decide_and_merge(Gh("o/r", transcript), number=42)
+    assert decision.action == WAIT
+    assert transcript.called("pr comment")
+    body = [c for c in transcript.calls if "pr comment" in " ".join(c)][0]
+    assert "draft" in " ".join(body)
+    assert not transcript.called("pr merge")
+
+
+def test_the_gate_does_not_repeat_its_comment_on_every_sweep():
+    """The sweep runs every ten minutes; a comment storm is its own defect."""
+    already = json.dumps([{"body": mergegate.DECISION_MARKER + "\n**mergegate: WAIT** -- earlier"}])
+    transcript = Transcript([
+        ("pr view 42 --repo o/r --json comments", Completed(0, already)),
+        ("pr view 42", Completed(0, json.dumps(_gh_payload(isDraft=True)))),
+        ("run list", Completed(0, json.dumps([{"databaseId": 7, "event": "pull_request",
+                                               "status": "completed", "conclusion": "success",
+                                               "headSha": "a" * 40}]))),
+    ])
+    decision = mergegate.decide_and_merge(Gh("o/r", transcript), number=42)
+    assert decision.action == WAIT
+    assert not transcript.called("pr comment")
+
+
+# ---------------------------------------------------------------------------
+# The workflow itself: a gate must not be able to hide the gates behind it
+# ---------------------------------------------------------------------------
+
+SUMMARY_STEP = "Gate summary (every gate, pass or fail)"
+
+
+def _ci_test_job():
+    import yaml  # a dev dependency; `ci` installs `.[dev]`
+
+    root = Path(__file__).resolve().parents[1]
+    workflow = yaml.safe_load(
+        (root / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+    )
+    return workflow["jobs"]["test"]["steps"]
+
+
+def test_a_red_gate_no_longer_ends_the_job():
+    """Every gate after the install runs even when an earlier one failed.
+
+    Measured: nine merges landed while `ci` stopped at ruff, so mypy, the suite,
+    differential, grounding, coverage and doctor never executed, and six real test
+    failures sat unseen behind a lint error. A gate that hides the gates behind it
+    is the defect this pins.
+    """
+    steps = _ci_test_job()
+    install = next(step for step in steps if step.get("name") == "Install")
+    assert install.get("id") == "install"
+
+    gates = [
+        step for step in steps
+        if "run" in step and step.get("name") not in ("Install", SUMMARY_STEP)
+    ]
+    assert len(gates) >= 12, f"expected every gate to be listed, found {len(gates)}"
+    for step in gates:
+        condition = str(step.get("if", ""))
+        assert "!cancelled()" in condition, f"{step['name']} still stops the job on a red gate"
+        assert "steps.install.outcome == 'success'" in condition, (
+            f"{step['name']} must skip when the install itself failed, not run without deps"
+        )
+    assert steps[-1].get("name") == SUMMARY_STEP, "the summary must be the last step"
+
+
+def test_the_gate_summary_names_every_gate():
+    """One screen says which gates ran and which failed."""
+    steps = _ci_test_job()
+    script = str(steps[-1]["run"])
+    listed = {
+        step["id"] for step in steps
+        if "run" in step and step.get("id") and step["id"] != "install"
+    }
+    for step_id in listed:
+        assert f'("{step_id}"' in script, f"the summary does not name the {step_id} gate"
