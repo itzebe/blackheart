@@ -358,6 +358,11 @@ def interpret_ast(func: FunctionSurface, fn_node: dict, text: str,
     unmodelled: list[str] = []
     opaques: dict[str, tuple] = {}
     local_types: dict[str, str] = {}
+    #: ``T storage x = _getStorage()`` names a namespace the later statements
+    #: read through. The lexer path has always carried this table; without it a
+    #: storage pointer fell through to the value-local branch (a wrong model) or
+    #: crashed the alias branch outright on every ERC-7201 contract.
+    aliases: dict[str, str] = {}
 
     for mod in func.modifiers:
         if mod.startswith("only"):
@@ -372,7 +377,8 @@ def interpret_ast(func: FunctionSurface, fn_node: dict, text: str,
               extra={"state_names": state_names,
                      "internal_names": internal_names,
                      "bare_call_names": bare_call_names,
-                     "structs": structs})
+                     "structs": structs,
+                     "aliases": aliases})
     else:
         # No statement nodes: the AST cannot lower the body, and the caller must
         # know. Falling back to the lexer here would hide that fact.
@@ -521,9 +527,15 @@ def synthesize_ast_units(
     # A ledger kept inside a struct sits below the state names the pairing above
     # reads (Euler's ``AssetStorage``), so it needs its own derivation -- and the
     # AST front end must derive the same relations the lexer does.
+    # ``structs`` arrives as a name -> fields mapping from the lexer path and as
+    # a ``(name, fields)`` pair sequence from a resolved surface; both spellings
+    # carry the same declarations, and reading only the first crashed outright.
+    _declared_structs = getattr(resolved, "structs", None) or {}
+    if not isinstance(_declared_structs, dict):
+        _declared_structs = {str(n): f for n, f in _declared_structs}
     namespace_fields: dict[str, tuple] = {
         f"__ns_{_name}": tuple(_fields)
-        for _name, _fields in (getattr(resolved, "structs", {}) or {}).items()}
+        for _name, _fields in _declared_structs.items()}
     namespaced_spec, namespaced_note = _namespaced_ledger_conservation(
         tuple(models), namespace_fields, tuple(scalars), tuple(mappings))
     if namespaced_spec is not None:
