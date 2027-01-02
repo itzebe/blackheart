@@ -26,8 +26,9 @@ from __future__ import annotations
 
 import copy
 import itertools
+from functools import partial
 from dataclasses import dataclass, field
-from typing import Any, Callable, Iterable, Optional
+from typing import Callable, Iterable, Optional
 
 from ..invariants.engine import Target
 from .discover import _flatten, _param_sets, _probe_states
@@ -108,6 +109,16 @@ def families(snapshot: dict) -> dict[str, tuple[str, ...]]:
             name = parts[0]
         grouped.setdefault(name, []).append(key)
     return {name: tuple(sorted(keys)) for name, keys in grouped.items()}
+
+
+def _bounded_by(snapshot: dict, *, a: Iterable[str], b: Iterable[str]) -> bool:
+    """``a`` never exceeds ``b`` in this state."""
+    return _total(snapshot, a) <= _total(snapshot, b)
+
+
+def _has_total(snapshot: dict, *, keys: Iterable[str]) -> bool:
+    """There is a quantity here to move."""
+    return bool(_total(snapshot, keys))
 
 
 def _total(snapshot: dict, keys: Iterable[str]) -> int:
@@ -201,8 +212,7 @@ def hypothesise(observed: dict, *, nonzero: frozenset[str] = frozenset(),
                 laws.append(Law(
                     template="bounded-by", families=(ledger, cash),
                     text=f"`{ledger}` never exceeds the cash backing it (`{cash}`)",
-                    check=lambda snap, a=fams[ledger], b=fams[cash]:
-                        _total(snap, a) <= _total(snap, b),
+                    check=partial(_bounded_by, a=fams[ledger], b=fams[cash]),
                     holds_at_rest=_total(observed, fams[ledger]) <= _total(observed, fams[cash])))
 
         # 2. A part never exceeds its whole: two families of the same contract
@@ -212,8 +222,7 @@ def hypothesise(observed: dict, *, nonzero: frozenset[str] = frozenset(),
                 laws.append(Law(
                     template="bounded-by", families=(small, big),
                     text=f"`{small}` never exceeds the whole `{big}`",
-                    check=lambda snap, a=fams[small], b=fams[big]:
-                        _total(snap, a) <= _total(snap, b)))
+                    check=partial(_bounded_by, a=fams[small], b=fams[big])))
 
     # 3. A payout moves a quantity down. Judged on the transition, because the
     #    claim is about what the operation *did*, not about the state it left.
@@ -225,7 +234,7 @@ def hypothesise(observed: dict, *, nonzero: frozenset[str] = frozenset(),
             template="debit-on-payout", families=(name,), scope="payout",
             transition="decrease", keys=fams[name],
             text=f"a payout reduces `{name}`",
-            check=lambda snap, keys=fams[name]: _total(snap, keys)))
+            check=partial(_has_total, keys=fams[name])))
     return laws[:cap]
 
 

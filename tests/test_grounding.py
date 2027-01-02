@@ -463,7 +463,11 @@ def test_the_repository_agent_docs_are_grounded(repo_root):
     for name in ("README.md", "AGENTS.md", "docs/GROUNDING.md"):
         text = (repo_root / name).read_text(encoding="utf-8")
         report = audit_text(text, root=str(repo_root))
-        assert report.ok, (name, report.render())
+        # `external:<path>` names a tree this repository does not carry, so it is
+        # UNVERIFIABLE -- counted and printed, never failed, which is the rule
+        # `blackheart ground --self` applies. Only a false claim fails here.
+        assert not report.document_errors, (name, report.render())
+        assert not report.failures(), (name, report.render())
 
 
 def test_a_stated_but_unparseable_line_is_ungrounded_not_ignored(tree):

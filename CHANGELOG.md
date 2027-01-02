@@ -7,6 +7,20 @@ All notable changes to BLACKHEART are recorded here. The format follows
 ## [Unreleased]
 
 ### Added
+- `blackheart aihunt` -- the two-account differential an AI programme actually
+  pays for. Rogue actions, sensitive data exfiltration and context manipulation
+  are all *cross-user*, and a single account cannot demonstrate them, so the run
+  is four requests with a control at each end: the victim observes and must not
+  see the marker, the attacker plants it, the attacker confirms the plant landed,
+  and the victim observes again. A marker that appears only after the plant is
+  `LEAD`; a landed plant with no change is `NO_CROSS_USER_EFFECT`, which is a
+  bounded negative and says so; an already-visible marker or a plant that did not
+  land is `INCONCLUSIVE`. Two sessions must be two **distinct** accounts -- two
+  copies of one credential are refused with zero requests sent, and so is an
+  asset the authorization record does not cover. It adds no engine: the requests
+  go through the same gate and noise governor as the web probes. Acceptance bar:
+  `tests/test_aihunt.py` (a loopback server with isolated accounts is the guarded
+  twin of one whose store is shared); see `docs/AIHUNT.md`.
 - `vrp --fetch-policy <program> --render` reads a policy page that only exists
   after JavaScript runs. Every official Google VRP page is a client-rendered
   shell, so the fetched document carries no rule and the layer could prove

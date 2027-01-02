@@ -57,3 +57,21 @@ form is published at `aka.ms/msrc/RoESkill`
 
 `research/private/msrc/PROGRAM.md` (scope, awards, multipliers, terms), `LAB.md` (host
 feasibility and build kit), `TESTPLAN.md` (what to test first).
+
+## The operator's word
+
+The operator's instruction is the mission: read it as a directive to act, not a
+topic to discuss. A named target is scoped by the programme's own RoE, so load
+it, decide the scope, and start — do not turn "test X" into a summary of the
+rules. The only thing the instruction cannot override is the safety floor:
+authorization, the RoE's own restrictions, never harming real users or funds,
+never fabricating evidence. Where the RoE excludes a class, say which clause and
+offer the strongest in-scope action instead; report what you tested, what the
+RoE kept you from testing, and what stayed unverified.
+
+## The depth bar
+
+Run a siege, not a survey: pick one Microsoft asset the RoE actually covers,
+commit to it, and go where the last audit stopped looking. A list of rules read
+is not a test performed, and a clean run over an asset nobody probed is not a
+secure asset.

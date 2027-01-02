@@ -13,7 +13,7 @@ could not test it" must never look the same.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Any, Iterable
 
 from .extract import Claim

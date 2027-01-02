@@ -18,11 +18,11 @@ from __future__ import annotations
 
 import copy
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterable
 
-from .adapt import Instrument, adapt
+from .adapt import adapt
 from .extract import Claim, extract_claims
 
 #: Instruments that *execute* the target, and so can produce a witness. A static
@@ -75,7 +75,8 @@ class ClaimAudit:
         return tuple(v for v in self.verdicts if v.verdict == "BROKEN")
 
     @property
-    def clean(self) -> bool:
+    def clean(self) -> tuple[bool, str]:
+        """``(is_clean, why)`` -- always false; a bounded negative proves nothing."""
         return False, "a bounded negative is not a clean protocol"
 
     def summary(self) -> dict:
@@ -434,9 +435,9 @@ def _math_witnesses(claim: Claim, root: Path) -> tuple[list[str], int]:
             model = source.extract_function(str(path), function, contract=contract)
         except Exception:  # noqa: BLE001
             continue
-        if getattr(model, "model", None) is None:
-            continue
         inner = model.model
+        if inner is None:
+            continue
         invariant = derive.derived_invariant(function, inner)
         if invariant is None and direction:
             reference = derive.reference_ratio(inner.result)
@@ -526,8 +527,12 @@ def _asymmetries(root: Path) -> list[str]:
         found = scan_asymmetries(root)
     except Exception:  # noqa: BLE001
         return []
-    return [f"{item.contract}.{item.function} writes {item.slot} with no guard "
-            f"({item.file}:{item.line})" for item in found][:5]
+    # Only a LEAD is a lead: an UNKNOWN writer applies a guard this tree cannot
+    # read, and calling it unguarded is the guess the tool refuses to make.
+    return [f"{item.contract}.{function} writes {item.slot} with no guard "
+            f"({item.path}:{item.line})"
+            for item in found if item.status == "LEAD"
+            for function in item.unguarded][:5]
 
 
 # --------------------------------------------------------------------------- #
