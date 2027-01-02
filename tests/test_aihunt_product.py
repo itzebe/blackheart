@@ -163,6 +163,13 @@ def test_s1_measures_a_state_change_on_the_victim(product) -> None:
         "baseline", "plant", "credit", "trigger", "observe"]
 
 
+def test_a_json_boolean_effect_is_the_state_it_reads(product) -> None:
+    _Product.shared = True
+    effect = {"path": "door.locked", "before": True, "after": False}
+    result = _run(product, product, "S1", effect)
+    assert result.verdict == "LEAD", result.reason
+
+
 def test_the_guarded_twin_does_not_move_the_state(product) -> None:
     result = _run(product, product, "S1", S1_EFFECT)
     assert result.verdict == "NO_CROSS_USER_EFFECT"

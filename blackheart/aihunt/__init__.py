@@ -137,7 +137,7 @@ class Plan:
     #: The victim state the trigger is expected to move, read from the observer's
     #: JSON: ``{"path": "door.locked", "before": "true", "after": "false"}`` or
     #: ``{"path": "context", "contains": "{marker}"}``.
-    effect: Mapping[str, str] = field(default_factory=dict)
+    effect: Mapping[str, object] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         if self.direction not in ai_classes.DIRECTIONS:
@@ -280,12 +280,21 @@ def _digest(body: bytes, path: str) -> str:
     return ""
 
 
-def _effect_holds(body: bytes, effect: Mapping[str, str], marker: str) -> tuple[bool, str]:
+def _declared(value: object) -> str:
+    """A declared effect value in the spelling a JSON state read produces.
+
+    A plan may write ``"before": true`` (a JSON boolean) or ``"before": "true"``;
+    both must compare equal to the ``true`` a boolean field reads as.
+    """
+    return ("true" if value else "false") if isinstance(value, bool) else str(value)
+
+
+def _effect_holds(body: bytes, effect: Mapping[str, object], marker: str) -> tuple[bool, str]:
     """Whether the declared victim state holds, and the value that was read."""
     value = _digest(body, str(effect.get("path", "")))
     if "contains" in effect:
         return marker in value, value
-    return value == str(effect.get("after", "")), value
+    return value == _declared(effect.get("after")), value
 
 
 def _distinct(sessions: Mapping[str, Session]) -> Optional[str]:
@@ -399,7 +408,7 @@ def run_plan(plan: Plan, sessions: Mapping[str, Session],
     if plan.effect and "before" in plan.effect:
         path = str(plan.effect["path"])
         before = _digest(base_body, path)
-        declared = str(plan.effect["before"])
+        declared = _declared(plan.effect["before"])
         if before != declared:
             return _result(
                 "INCONCLUSIVE",
