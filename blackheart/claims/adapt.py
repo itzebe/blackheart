@@ -109,6 +109,13 @@ def adapt(claim: Claim, *, models: dict[str, Any], stack: Iterable[str] = ()
                 False,
                 f"the model derives no {'/'.join(families)} invariant on this tree"))
 
+    if claim.kind == "MONOTONE" and models:
+        instruments.append(Instrument(
+            "monotone",
+            "the claim states a direction; the model applies every operation the "
+            "claim is about and a completed step that moves the value the other "
+            "way is the witness", True))
+
     if claim.kind == "BOUNDS" and models:
         instruments.append(Instrument(
             "bounds",

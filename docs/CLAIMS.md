@@ -294,6 +294,49 @@ The same repair reached the verdict text: a claim an executable instrument
 instead of the generic "only static rules could look at this claim" — which was
 false whenever an instrument had tried and named what it was missing.
 
+## A direction is tested by moving the value
+
+"Never decremented on sells" and "`totalMinted` only ever increases" are a
+direction, and a direction is not a cap: the kinds that already existed
+(`SUPPLY`, `CONSERVATION`) speak to bounds and books, and no instrument of theirs
+settles whether a value can move the wrong way. `MONOTONE` is that kind, and it is
+checked **before** the supply vocabulary, because "totalMinted only increases" reads
+as a supply claim and a cap cannot answer it.
+
+The instrument is the same shape as `BOUNDS` and needs no twin — **the author's
+claim is the oracle**: the value is seeded above zero, the operations are applied,
+and a completed step that leaves it lower is the witness.
+
+Two defects were found by measuring it, and both produced a **false hold on the
+exact claim the instrument exists for**:
+
+- **Scope is whole words.** A substring test read `mint` out of the value's own name
+  (`totalMinted`) and scoped the claim to `mint`, so the `burn` that lowered the
+  value was never applied. A claim that names an operation ("on sells") is about
+  that operation; a claim that names none is universal. The bound says which scope
+  was used.
+- **A direction sweeps from the large end.** Reusing the bound's "zero first"
+  alphabet tried only `amount = 0`, and `totalMinted -= 0` is no change, so a
+  contract whose `burn` decrements the value came back holding. A bound is tested at
+  its boundary; a direction needs the value to move.
+
+A value is not always a top-level state variable: a struct member (`m.totalVolume`)
+sits inside a nested dict, so the slot is resolved by path, and the state is
+deep-copied per attempt because it nests.
+
+Measured on `tests/fixtures/monotone_claim/`: `GrowingSupply` holds over 8
+operation/argument combinations; `ShrinkingSupply` is **BROKEN** —
+`attacker:burn(amount=100) lowers totalMinted from 1000 to 900`; and
+`ScopedSupply`, whose claim is "never decremented on sell" beside a `burn` that does
+decrement, holds **scoped to `sell`** — the precision the substring test destroyed.
+
+The honest limit is named, not hidden: a claim about a struct member inside a
+mapping the model holds **with no entries** cannot be tested without inventing an
+entry, and the reason says so ("the model holds no entries for `markets`, so a claim
+about `totalVolume` inside it cannot be tested without inventing an entry"). That is
+an assumption an operator has to grant — the difference between a model gap and an
+invented state is exactly the difference this repository refuses to blur.
+
 ## Honest limits
 
 - The miner reads prose. A claim written in a way the vocabulary does not recognise

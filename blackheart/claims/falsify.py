@@ -259,6 +259,169 @@ def _param_set(target: Any, op: Any) -> dict:
     return params
 
 
+def _no_slot_reason(instrument: str, subject: Iterable[str], state: Any) -> str:
+    """Why a value the claim names could not be located, precisely.
+
+    "the model does not hold `totalVolume`" was the wrong answer when the value is
+    a struct member inside a mapping the model holds with no entries: the model
+    knows the shape and has nothing to put in it, and testing the claim would mean
+    inventing a market. The difference matters, because the first is a model gap and
+    the second is an assumption an operator has to grant.
+    """
+    tokens = "/".join(subject)
+    empties = [str(key) for key, value in (state or {}).items()
+               if isinstance(value, dict) and not value] if isinstance(state, dict) else []
+    if empties:
+        return (f"{instrument}: the model holds no entries for `{empties[0]}`, so a "
+                f"claim about `{tokens}` inside it cannot be tested without "
+                f"inventing an entry, and the claim was not executed")
+    return (f"{instrument}: the model does not hold `{tokens}`, so the claim was "
+            f"not executed")
+
+
+def _slot_path(state: Any, tokens: Iterable[str], depth: int = 3) -> tuple:
+    """The path to the state leaf one of these tokens names.
+
+    A value the model holds is not always a top-level state variable: a struct
+    member (`m.totalVolume`) and a per-key mapping entry sit inside a nested dict,
+    and a lookup that only checked the top level reported "the model does not hold
+    `totalVolume`" for a value the model holds perfectly well.
+    """
+    if not isinstance(state, dict):
+        return ()
+    for token in tokens:
+        if token in state:
+            return (token,)
+    if depth <= 0:
+        return ()
+    for key, value in state.items():
+        if isinstance(value, dict):
+            found = _slot_path(value, tokens, depth - 1)
+            if found:
+                return (key,) + found
+    return ()
+
+
+def _get_path(state: Any, path: tuple) -> Any:
+    node = state
+    for key in path:
+        if not isinstance(node, dict) or key not in node:
+            return None
+        node = node[key]
+    return node
+
+
+def _set_path(state: dict, path: tuple, value: Any) -> None:
+    node = state
+    for key in path[:-1]:
+        node = node.get(key)
+        if not isinstance(node, dict):
+            return
+    if path:
+        node[path[-1]] = value
+
+
+def _domain_combos(op: Any, *, zero_first: bool = True) -> list[dict]:
+    """The operation's declared alphabet, enumerated from the declared domain.
+
+    A value outside the declared domain is never invented: an argument the model
+    says cannot be zero is not handed a zero, or the witness would be for an input
+    the code cannot receive.
+
+    Which end to start at is the instrument's question. A *bound* is tested at the
+    boundary, so zero comes first. A *direction* needs the value to move, and a
+    sweep that only tried zero read `totalMinted -= 0` as "no change" and reported
+    the claim as holding over an argument that cannot move anything.
+    """
+    domain = getattr(op, "param_domain", {}) or {}
+    combos = [{}]
+    for param in sorted(domain):
+        declared = list(domain.get(param) or ())
+        if zero_first:
+            values = [value for value in declared if value == 0] or declared
+        else:
+            values = sorted(declared, reverse=True)
+        combos = [dict(base, **{param: value}) for base in combos
+                  for value in values[:4]]
+    return combos[:64]
+
+
+def _monotone_witnesses(claim: Claim, models: dict[str, Any]
+                        ) -> tuple[list[str], bool, str]:
+    """Does a completed step move the value the wrong way?
+
+    "`totalMinted` only ever increases", "never decremented on sells" -- the
+    author's claim is the oracle again, so no twin is needed: the value is seeded
+    above zero and every operation is applied, and a completed step that leaves the
+    value lower is the witness.
+
+    The scope is the claim's own. A claim that names an operation ("on sells") is
+    about that operation, so only the operations its text names are applied -- a
+    `burn` that lowers the value does not break a claim about a `sell`. A claim that
+    names none is universal and is swept against every operation, and the bound says
+    which scope was used.
+    """
+    subject = tuple(getattr(claim, "subject", ()) or ())
+    if not subject:
+        return [], False, ("monotone: the claim names no value the model could "
+                           "move, so it was not executed")
+    key = _model_for(claim, models)
+    if key not in models:
+        return [], False, f"monotone: {key}"
+    target, _report = models[key]
+    state = target.reset()
+    path = _slot_path(state, subject)
+    name = path[-1] if path else ""
+    if not path:
+        return [], False, _no_slot_reason("monotone", subject, state)
+    # Whole words only. A substring test read `mint` out of the value's own name
+    # (`totalMinted`) and scoped the claim to `mint`, so a `burn` that decremented
+    # the value was never applied and the claim came back holding -- a false hold
+    # on the exact claim the instrument exists for.
+    words = [word.casefold() for word in
+             re.findall(r"[A-Za-z_][A-Za-z0-9_]*", getattr(claim, "text", "") or "")]
+    named = [op.name for op in target.ops()
+             if len(str(getattr(op, "name", ""))) > 2
+             and any(word.startswith(str(getattr(op, "name", "")).casefold())
+                     for word in words)]
+    scope = named or [op.name for op in target.ops()]
+    seed = copy.deepcopy(state)
+    _set_path(seed, path, 1_000)
+    baseline = _get_path(seed, path)
+    witnesses: list[str] = []
+    tried = 0
+    for op in target.ops():
+        if op.name not in scope:
+            continue
+        for params in _domain_combos(op, zero_first=False):
+            for actor in getattr(op, "actors", ()) or ():
+                work = copy.deepcopy(seed)
+                tried += 1
+                try:
+                    target.step(work, op.name, actor, dict(params))
+                except Exception:  # noqa: BLE001 -- a refused step is the hold
+                    continue
+                after = _get_path(work, path)
+                if isinstance(after, int) and isinstance(baseline, int) \
+                        and after < baseline:
+                    witnesses.append(
+                        f"{actor}:{op.name}("
+                        + ", ".join(f"{k}={v}" for k, v in sorted(params.items()))
+                        + f") lowers {name} from {baseline} to {after}")
+                    break
+            if witnesses:
+                break
+        if witnesses:
+            break
+    where = ("scoped to the operation(s) the claim names: " + ", ".join(named)
+             if named else "no operation named, so every operation was applied")
+    if witnesses:
+        return witnesses[:3], True, (f"monotone: {name} swept over {tried} "
+                                     f"operation/argument combinations ({where})")
+    return [], True, (f"monotone: {name} swept over {tried} operation/argument "
+                      f"combinations ({where}) and no completed step lowered it")
+
+
 def _bounds_witnesses(claim: Claim, models: dict[str, Any]
                       ) -> tuple[list[str], bool, str]:
     """Can a caller write a value the claim says is forbidden?
@@ -284,38 +447,24 @@ def _bounds_witnesses(claim: Claim, models: dict[str, Any]
         return [], False, f"bounds: {key}"
     target, _report = models[key]
     state = target.reset()
-    name = next((token for token in subject if token in state), "")
-    if not name:
-        folded = {str(k).casefold(): k for k in state}
-        name = str(next((folded[token.casefold()] for token in subject
-                         if token.casefold() in folded), ""))
-    if not name:
-        return [], False, (f"bounds: the model does not hold "
-                           f"{'/'.join(subject)}, so the claim was not executed")
+    path = _slot_path(state, subject)
+    name = path[-1] if path else ""
+    if not path:
+        return [], False, _no_slot_reason("bounds", subject, state)
     witnesses: list[str] = []
-    seed = state.copy()
-    seed[name] = 1_000
+    seed = copy.deepcopy(state)
+    _set_path(seed, path, 1_000)
     tried = 0
     for op in target.ops():
-        domain = getattr(op, "param_domain", {}) or {}
-        names = sorted(domain)
-        # Every declared value, with 0 first: the boundary the claim names is the
-        # point of the sweep, so the alphabet is enumerated rather than sampled.
-        combos = [{}]
-        for param in names:
-            values = [value for value in (domain.get(param) or ()) if value == 0] \
-                     or list(domain.get(param) or ())
-            combos = [dict(base, **{param: value}) for base in combos
-                      for value in values[:4]]
-        for params in combos[:64]:
+        for params in _domain_combos(op):
             for actor in getattr(op, "actors", ()) or ():
-                work = seed.copy()
+                work = copy.deepcopy(seed)
                 tried += 1
                 try:
                     target.step(work, op.name, actor, dict(params))
                 except Exception:  # noqa: BLE001 -- a refused step is the hold
                     continue
-                if work.get(name) == 0 and seed.get(name) != 0:
+                if _get_path(work, path) == 0 and _get_path(seed, path) != 0:
                     witnesses.append(
                         f"{actor}:{op.name}("
                         + ", ".join(f"{k}={v}" for k, v in sorted(params.items()))
@@ -876,6 +1025,11 @@ def audit(root: str | Path, *, docs: Iterable[str | Path] = (), depth: int = 2,
                     bound_parts.append(
                         "math: no function in this file could be read into an "
                         "arithmetic model, so the claim was not executed")
+            elif instrument.name == "monotone":
+                found, ran, note = _monotone_witnesses(claim, models)
+                executed = executed or ran
+                bound_parts.append(note)
+                evidence.extend(found)
             elif instrument.name == "bounds":
                 found, ran, note = _bounds_witnesses(claim, models)
                 executed = executed or ran

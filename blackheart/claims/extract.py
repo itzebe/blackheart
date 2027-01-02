@@ -46,6 +46,7 @@ CLAIM_KINDS = (
     "ORDERING",        # order of calls does not matter / cannot be front-run
     "UNIQUENESS",      # one handle, one owner / no duplicate binding
     "BOUNDS",          # a value must stay inside a stated bound
+    "MONOTONE",        # a value only ever moves one way
     "UPGRADE",         # the implementation cannot change / only the owner upgrades
     "UNCLASSIFIED",
 )
@@ -68,6 +69,14 @@ _UNIQUE = ("unique", "duplicate", "one-to-one", "replay", "nonce", "reuse")
 _UPGRADE = ("upgrade", "implementation", "proxy", "delegatecall", "beacon")
 _REENTRY = ("reenter", "re-enter", "reentr", "re-entr", "recursi",
             "re-cursi", "callbak", "call-bak")
+#: A value that only moves one way: "never decremented", "only increases".
+_MONOTONE = ("never decrement", "never decremented", "is never decremented",
+             "never decreases", "never decrease", "can never decrease",
+             "cannot decrease", "never goes down", "never reduced",
+             "only ever increase", "only increases", "only grows",
+             "monoton", "strictly increasing", "is never reduced",
+             "never decreases below")
+
 #: A bound on a value: "must be non-zero", "must be at least X".
 _BOUNDS = ("non-zero", "nonzero", "non zero", "must not be zero",
            "cannot be zero", "can never be zero", "never be zero",
@@ -130,6 +139,11 @@ def _kind_of(sentence: str) -> tuple[str, tuple[str, ...]]:
         return "ORACLE", subject
     if any(word in low for word in _ORDER):
         return "ORDERING", subject
+    # A direction is checked before the supply vocabulary: "totalMinted only
+    # increases" reads as a supply claim, and no cap/conservation instrument can
+    # settle a direction. The direction word is the more specific signal.
+    if any(phrase in low for phrase in _MONOTONE):
+        return "MONOTONE", _slot_subject(sentence)
     if any(word in low for word in _SUPPLY):
         return "SUPPLY", subject
     if any(word in low for word in _AUTHORITY) and any(w in low for w in _VALUE):
@@ -139,9 +153,9 @@ def _kind_of(sentence: str) -> tuple[str, tuple[str, ...]]:
         return "CONSERVATION", subject
     if any(word in low for word in _AUTHORITY):
         return "AUTHORIZATION", subject
-    # A bound is checked last, so it never re-labels a claim another instrument
-    # already speaks to. `minimumAmount must be non-zero` is a statement about a
-    # value, and the value it names is the subject.
+    # A bound and a direction are checked last, so neither re-labels a claim
+    # another instrument already speaks to. Both name a value, and the value the
+    # source spells is the subject.
     if any(phrase in low for phrase in _BOUNDS):
         return "BOUNDS", _slot_subject(sentence)
     return "UNCLASSIFIED", subject
@@ -181,7 +195,7 @@ def _claims_from_text(text: str, *, file: str, first_line: int,
         if not _is_claim(sentence):
             continue
         kind, subject = _kind_of(sentence)
-        if kind == "BOUNDS" and not subject and annotated:
+        if kind in {"BOUNDS", "MONOTONE"} and not subject and annotated:
             # `Must be non-zero (zero would brick the contract).` names no value;
             # the value is the one the block annotates. Without this the claim is
             # untestable on the very sentence that states the bound.

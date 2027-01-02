@@ -439,3 +439,61 @@ def test_a_bound_with_no_named_value_binds_to_the_declaration_it_annotates():
               if c.kind == "BOUNDS"]
     assert claims
     assert all(c.subject for c in claims), [c.text for c in claims if not c.subject]
+
+
+def test_a_value_that_only_rises_is_broken_when_something_lowers_it():
+    """The author's claim is the oracle: no twin is needed for a direction."""
+    from blackheart.claims.falsify import audit
+
+    result = audit(FIXTURES.parent / "monotone_claim")
+    by_file = {v.claim.file.rsplit("/", 1)[-1]: v for v in result.verdicts}
+    shrinking = by_file["ShrinkingSupply.sol"]
+    assert shrinking.claim.kind == "MONOTONE", shrinking.claim
+    assert shrinking.verdict == "BROKEN", shrinking.reason
+    assert any("burn" in item and "lowers" in item for item in shrinking.evidence)
+
+
+def test_a_value_that_only_rises_holds_and_the_sweep_moves_it():
+    """A sweep that only tried zero would read `-= 0` as "no change"."""
+    from blackheart.claims.falsify import audit
+
+    result = audit(FIXTURES.parent / "monotone_claim")
+    by_file = {v.claim.file.rsplit("/", 1)[-1]: v for v in result.verdicts}
+    growing = by_file["GrowingSupply.sol"]
+    assert growing.verdict == "HOLDS_IN_BOUND", growing.reason
+    assert "no completed step lowered it" in growing.bound
+
+
+def test_a_direction_claim_is_scoped_to_the_operation_it_names():
+    """`never decremented on sell` is about `sell`, not about every operation.
+
+    A substring test read `mint` out of `totalMinted` and scoped the claim to
+    `mint`, so the `burn` that lowers the value was never applied: a false hold on
+    the exact claim the instrument exists for. With whole-word scoping the claim
+    names `sell`, and its own `burn` does not break it.
+    """
+    from blackheart.claims.falsify import audit
+
+    result = audit(FIXTURES.parent / "monotone_claim")
+    by_file = {v.claim.file.rsplit("/", 1)[-1]: v for v in result.verdicts}
+    scoped = by_file["ScopedSupply.sol"]
+    assert scoped.verdict == "HOLDS_IN_BOUND", scoped.reason
+    assert "scoped to the operation(s) the claim names: sell" in scoped.bound
+
+
+def test_a_value_inside_a_mapping_with_no_entries_names_the_assumption():
+    """A struct member the model has no entry for is a limit, not a hold.
+
+    Testing it would mean inventing a market, which is an assumption an operator
+    has to grant -- so the reason says exactly that instead of reporting a gap as
+    "the model does not hold `totalVolume`".
+    """
+    from blackheart.claims.extract import Claim
+    from blackheart.claims.falsify import _monotone_witnesses, _models
+
+    models, _stack, _notes = _models(FIXTURES.parent / "monotone_claim")
+    claim = Claim(text="Never decremented on sells.", file="MarketVolume.sol",
+                  line=1, kind="MONOTONE", subject=("totalVolume",))
+    witnesses, executed, note = _monotone_witnesses(claim, models)
+    assert witnesses == [] and executed is False
+    assert "no entries for `markets`" in note and "inventing" in note
