@@ -47,6 +47,7 @@ CLAIM_KINDS = (
     "UNIQUENESS",      # one handle, one owner / no duplicate binding
     "BOUNDS",          # a value must stay inside a stated bound
     "MONOTONE",        # a value only ever moves one way
+    "EMPTY",           # a value must stay empty / always zero
     "UPGRADE",         # the implementation cannot change / only the owner upgrades
     "UNCLASSIFIED",
 )
@@ -76,6 +77,14 @@ _MONOTONE = ("never decrement", "never decremented", "is never decremented",
              "only ever increase", "only increases", "only grows",
              "monoton", "strictly increasing", "is never reduced",
              "never decreases below")
+
+#: A value that must stay empty: the inverse boundary.
+_EMPTY = ("must be empty", "is always empty", "must be cleared", "is cleared",
+          "is always zero", "must be zero", "must remain empty", "is never set",
+          "is never written", "always empty")
+#: Permission, in the phrasing a reviewer uses: "you may not", "cannot be called".
+_PERMISSION = ("may not", "cannot be called", "can't be called", "no one can",
+               "nobody can", "must not be callable", "only be called by")
 
 #: A bound on a value: "must be non-zero", "must be at least X".
 _BOUNDS = ("non-zero", "nonzero", "non zero", "must not be zero",
@@ -139,6 +148,11 @@ def _kind_of(sentence: str) -> tuple[str, tuple[str, ...]]:
         return "ORACLE", subject
     if any(word in low for word in _ORDER):
         return "ORDERING", subject
+    # A permission claim is an authorization claim, whatever its nouns: "you may
+    # not vouch for archived profiles" is about who may act, and the authorization
+    # instruments are the ones that can break it.
+    if any(phrase in low for phrase in _PERMISSION):
+        return "AUTHORIZATION", subject
     # A direction is checked before the supply vocabulary: "totalMinted only
     # increases" reads as a supply claim, and no cap/conservation instrument can
     # settle a direction. The direction word is the more specific signal.
@@ -156,6 +170,8 @@ def _kind_of(sentence: str) -> tuple[str, tuple[str, ...]]:
     # A bound and a direction are checked last, so neither re-labels a claim
     # another instrument already speaks to. Both name a value, and the value the
     # source spells is the subject.
+    if any(phrase in low for phrase in _EMPTY):
+        return "EMPTY", _slot_subject(sentence)
     if any(phrase in low for phrase in _BOUNDS):
         return "BOUNDS", _slot_subject(sentence)
     return "UNCLASSIFIED", subject
@@ -195,7 +211,7 @@ def _claims_from_text(text: str, *, file: str, first_line: int,
         if not _is_claim(sentence):
             continue
         kind, subject = _kind_of(sentence)
-        if kind in {"BOUNDS", "MONOTONE"} and not subject and annotated:
+        if kind in {"BOUNDS", "MONOTONE", "EMPTY"} and not subject and annotated:
             # `Must be non-zero (zero would brick the contract).` names no value;
             # the value is the one the block annotates. Without this the claim is
             # untestable on the very sentence that states the bound.

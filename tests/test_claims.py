@@ -534,3 +534,35 @@ def test_the_mining_gap_is_counted_and_printed():
     assert summary["unclassified"] >= 1, summary
     assert summary["unclassified_examples"]
     assert "mining gap" in render(result)
+
+
+def test_a_value_that_must_stay_empty_is_broken_when_an_operation_sets_it():
+    from blackheart.claims.falsify import audit
+
+    result = audit(FIXTURES.parent / "empty_claim")
+    by_file = {v.claim.file.rsplit("/", 1)[-1]: v for v in result.verdicts}
+    loose = by_file["LooseEmpty.sol"]
+    assert loose.claim.kind == "EMPTY", loose.claim
+    assert loose.verdict == "BROKEN", loose.reason
+    assert any("submit" in item and "set to" in item for item in loose.evidence)
+
+
+def test_a_value_that_must_stay_empty_holds_when_the_operation_refuses_it():
+    from blackheart.claims.falsify import audit
+
+    result = audit(FIXTURES.parent / "empty_claim")
+    by_file = {v.claim.file.rsplit("/", 1)[-1]: v for v in result.verdicts}
+    guarded = by_file["EnforcedEmpty.sol"]
+    assert guarded.verdict == "HOLDS_IN_BOUND", guarded.reason
+    assert "stayed empty" in guarded.bound
+
+
+def test_a_permission_sentence_is_an_authorization_claim():
+    """`you may not vouch for archived profiles` names no value, but it is a claim
+    about who may act, and the authorization instruments are the ones that break it.
+    """
+    from blackheart.claims.extract import _kind_of
+
+    for sentence in ("you may not vouch for archived profiles",
+                     "the entrypoint cannot be called by a stranger"):
+        assert _kind_of(sentence)[0] == "AUTHORIZATION", sentence

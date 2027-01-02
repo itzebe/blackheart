@@ -289,6 +289,18 @@ non-zero minimum, so 0 cannot pass either). Both are `HOLDS_IN_BOUND` over **338
 operation/argument combinations; the audit moves from 101 to **103**
 `HOLDS_IN_BOUND`.
 
+`EMPTY` is the same instrument inverted: "`stored` must be empty" is broken by a
+completed step that leaves the value **set**, and a mapping's "empty" is no entries,
+so a step that adds one is the same witness. Measured on
+`tests/fixtures/empty_claim/`: the unguarded setter is `BROKEN` —
+`attacker:submit(value=100) leaves stored set to 100` — and the guarded one holds
+over 8 operation/argument combinations.
+
+A permission is an authorization claim whatever its nouns. "you may not vouch for
+archived profiles" names neither an authority nor a value, so it reached no
+instrument; `may not` / `cannot be called` / `no one can` now classify as
+`AUTHORIZATION`, whose instruments can break it.
+
 The same repair reached the verdict text: a claim an executable instrument
 *offered* to test and could not is now `NO_LEAD` with the instrument's own reason,
 instead of the generic "only static rules could look at this claim" — which was
@@ -346,10 +358,12 @@ operator can see rather than a sentence in a document.
   cannot classify reaches no instrument, so it is reported as a *mining gap* —
   `mining gap: N claim-shaped sentence(s) the vocabulary does not classify … (e.g.
   …)` — and counted in the JSON summary (`unclassified`,
-  `unclassified_examples`). Measured on the live Ethos tree: **60** such sentences,
-  which is the miner backlog. What remains: the vocabulary is small on purpose (a
-  false claim is worse than a missed one), and a claim split across a sentence
-  boundary may still be missed.
+  `unclassified_examples`). Measured on the live Ethos tree: **60** such sentences
+  before `EMPTY` and the permission phrasing, **53** after — each addition paired
+  with the instrument that acts on it, because a kind with no instrument would only
+  move a claim from one silent bucket to another. What remains: the vocabulary is
+  small on purpose (a false claim is worse than a missed one), and a claim split
+  across a sentence boundary may still be missed.
 - **`custody` declines by name instead of guessing.** A payout authorised by a
   signature, a merkle proof or a permit is *guarded* — just not by a caller check —
   so a contract whose body carries one of those shapes (`ecrecover`,

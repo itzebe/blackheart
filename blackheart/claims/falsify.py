@@ -279,7 +279,9 @@ def _no_slot_reason(instrument: str, subject: Iterable[str], state: Any) -> str:
     tokens = "/".join(subject)
     empties = [str(key) for key, value in (state or {}).items()
                if isinstance(value, dict) and not value] if isinstance(state, dict) else []
-    if empties:
+    if len(empties) == 1:
+        # Naming one of several empty mappings would be a guess about where the
+        # value lives; with exactly one the fact is worth stating.
         return (f"{instrument}: the model holds no entries for `{empties[0]}`, so a "
                 f"claim about `{tokens}` inside it cannot be tested without "
                 f"inventing an entry, and the claim was not executed")
@@ -352,6 +354,65 @@ def _domain_combos(op: Any, *, zero_first: bool = True) -> list[dict]:
         combos = [dict(base, **{param: value}) for base in combos
                   for value in values[:4]]
     return combos[:64]
+
+
+def _empty_witnesses(claim: Claim, models: dict[str, Any]
+                     ) -> tuple[list[str], bool, str]:
+    """Can an operation leave a value set that the claim says stays empty?
+
+    "`subject` must be empty" is the inverse boundary, and the author's claim is the
+    oracle again: the value is seeded empty, every operation is applied, and a
+    completed step that leaves it set is the witness. A mapping's "empty" is no
+    entries, so a step that adds one is the same witness.
+    """
+    subject = tuple(getattr(claim, "subject", ()) or ())
+    if not subject:
+        return [], False, ("empty: the claim names no value the model could set, "
+                           "so it was not executed")
+    key = _model_for(claim, models)
+    if key not in models:
+        return [], False, f"empty: {key}"
+    target, _report = models[key]
+    state = target.reset()
+    path = _slot_path(state, subject)
+    if not path:
+        return [], False, _no_slot_reason("empty", subject, state)
+    name = path[-1]
+
+    def is_empty(value: Any) -> bool:
+        if isinstance(value, dict):
+            return not value
+        return value in (0, "", None)
+
+    seed = copy.deepcopy(state)
+    _set_path(seed, path, {} if isinstance(_get_path(seed, path), dict) else 0)
+    witnesses: list[str] = []
+    tried = 0
+    for op in target.ops():
+        for params in _domain_combos(op, zero_first=False):
+            for actor in getattr(op, "actors", ()) or ():
+                work = copy.deepcopy(seed)
+                tried += 1
+                try:
+                    target.step(work, op.name, actor, dict(params))
+                except Exception:  # noqa: BLE001 -- a refused step is the hold
+                    continue
+                after = _get_path(work, path)
+                if not is_empty(after):
+                    witnesses.append(
+                        f"{actor}:{op.name}("
+                        + ", ".join(f"{k}={v}" for k, v in sorted(params.items()))
+                        + f") leaves {name} set to {after!r}")
+                    break
+            if witnesses:
+                break
+        if witnesses:
+            break
+    if witnesses:
+        return witnesses[:3], True, (f"empty: {name} swept over {tried} "
+                                     f"operation/argument combinations")
+    return [], True, (f"empty: {name} swept over {tried} operation/argument "
+                      f"combinations, and it stayed empty on every path that ran")
 
 
 def _monotone_witnesses(claim: Claim, models: dict[str, Any]
@@ -1072,6 +1133,11 @@ def audit(root: str | Path, *, docs: Iterable[str | Path] = (), depth: int = 2,
                     bound_parts.append(
                         "math: no function in this file could be read into an "
                         "arithmetic model, so the claim was not executed")
+            elif instrument.name == "empty":
+                found, ran, note = _empty_witnesses(claim, models)
+                executed = executed or ran
+                bound_parts.append(note)
+                evidence.extend(found)
             elif instrument.name == "monotone":
                 found, ran, note = _monotone_witnesses(claim, models)
                 executed = executed or ran

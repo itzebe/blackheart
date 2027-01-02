@@ -109,6 +109,13 @@ def adapt(claim: Claim, *, models: dict[str, Any], stack: Iterable[str] = ()
                 False,
                 f"the model derives no {'/'.join(families)} invariant on this tree"))
 
+    if claim.kind == "EMPTY" and models:
+        instruments.append(Instrument(
+            "empty",
+            "the claim states a value must stay empty; the model applies every "
+            "operation and a completed step that leaves it set is the witness",
+            True))
+
     if claim.kind == "MONOTONE" and models:
         instruments.append(Instrument(
             "monotone",
