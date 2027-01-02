@@ -89,6 +89,20 @@ _PDA_REJECTS = (
     re.compile(r"if\s+(\w+)\s*!=\s*" + _KEY_OF + r"\s*\{([^{}]*)\}", re.S),
     re.compile(r"if\s+" + _KEY_OF + r"\s*!=\s*(\w+)\s*\{([^{}]*)\}", re.S),
 )
+#: A membership test against the program's own state
+#: (``cold_admin.is_admin(signer.key())?``) is an authorization the model cannot
+#: satisfy for an unprivileged caller: the account must already be enrolled in
+#: an admin or authority registry the program owns. Recognizing only the
+#: equality, ``require!`` and ``contains`` forms left every such instruction on
+#: the attacker's surface, so a writable account it declares was reported as
+#: "authorization broken" -- an accusation against an instruction no
+#: unprivileged caller can reach. A *multisig* membership test is deliberately
+#: not in this set: ``multisig.is_member(member.key())`` authorizes the member
+#: who signs, which is a binding the model already applies.
+_PRIVILEGED_GUARD = re.compile(
+    r"\.\s*(?:is_admin|assert_is_admin|is_authority|assert_authority"
+    r"|has_role|has_permission|is_whitelisted|is_privileged"
+    r"|check_admin|assert_admin)\s*\(", re.I)
 _EDGE_ATTRS = (re.compile(r"token\s*::\s*(?:authority|mint)\s*=\s*(\w+)"),
                re.compile(r"close\s*=\s*(\w+)"))
 
@@ -867,9 +881,17 @@ def build_solana_target(report: Any,
         if key in seen:
             continue
         seen.add(key)
-        declared.append(f"{module_name}.{fn_name}")
         signers = _signer_names(accounts)
         text = _guard_text(fn, accounts, modules)
+        if _PRIVILEGED_GUARD.search(text):
+            # Named, never silent: the instruction leaves the attacker's surface
+            # and the coverage ledger reports it as a gap.
+            skipped.append((f"{module_name}.{fn_name}",
+                            "guarded by an admin/authority membership check "
+                            "(`is_admin`-shaped) that an unprivileged caller "
+                            "cannot satisfy; outside this attacker's surface"))
+            continue
+        declared.append(f"{module_name}.{fn_name}")
         guard_bound, pinned = _guard_relations(text, signers)
         bound = ({field.name for field in accounts.fields if _is_bound(field)}
                  | _singleton_pdas(accounts) | guard_bound)
