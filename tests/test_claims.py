@@ -1,0 +1,124 @@
+"""Attack what a project says about itself.
+
+A protocol that survived an audit is a survivor of other people's assumptions, so
+what is left is often a claim that is false rather than a shape nobody scanned
+for. These tests pin the three properties that make the layer worth anything: a
+claim is mined only when it states something falsifiable, the instrument is
+chosen from what the tree actually has, and a false claim is broken with evidence
+while its guarded twin is not.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from blackheart.claims import CLAIM_KINDS, Claim, adapt, audit, extract_claims, render
+
+FIXTURES = Path("tests/fixtures/claimed_safe")
+
+
+# --------------------------------------------------------------------------- #
+# Mining: a claim is a statement that something cannot happen
+# --------------------------------------------------------------------------- #
+
+def test_a_natspec_claim_is_mined_with_its_evidence():
+    claims = extract_claims(FIXTURES / "ClaimedVault.sol")
+    assert claims, "the fixture states its safety in NatSpec"
+    claim = next(c for c in claims if "only the owner" in c.text)
+    assert claim.kind == "AUTHORIZATION"
+    assert claim.file.endswith("ClaimedVault.sol")
+    assert claim.line == 4
+    assert "only the owner" in claim.quote
+
+
+def test_a_description_is_not_a_claim():
+    """A sentence with no modal asserts nothing, so it cannot be falsified."""
+    claims = extract_claims(FIXTURES / "ClaimedVault.sol")
+    assert all(any(modal in c.text.casefold() for modal in
+                   ("only", "safe", "cannot", "never", "checked", "always",
+                    "must", "assume", "will not"))
+               for c in claims), [c.text for c in claims]
+
+
+def test_the_kind_is_the_shape_of_the_statement():
+    from blackheart.claims.extract import _kind_of
+
+    assert _kind_of("only the owner can move funds")[0] == "AUTHORIZATION"
+    assert _kind_of("the total supply can never exceed the backing")[0] == "SUPPLY"
+    assert _kind_of("the price cannot be moved in one transaction")[0] == "ORACLE"
+    assert _kind_of("the conversion always rounds in our favour")[0] == "ROUNDING"
+    assert _kind_of("re-entering cannot change the outcome")[0] == "NO_REENTRANCY"
+    assert _kind_of("the bananas are yellow")[0] == "UNCLASSIFIED"
+
+
+def test_every_kind_is_named():
+    from blackheart.claims.extract import _kind_of
+
+    assert _kind_of("only the owner can move funds")[0] in CLAIM_KINDS
+
+
+# --------------------------------------------------------------------------- #
+# Adaptation: the instrument comes from the tree, not from a fixed pipeline
+# --------------------------------------------------------------------------- #
+
+def test_the_instrument_is_chosen_from_what_the_tree_has():
+    claims = extract_claims(FIXTURES / "ClaimedVault.sol")
+    models, stack, _notes = __import__(
+        "blackheart.claims.falsify", fromlist=["_models"])._models(FIXTURES / "ClaimedVault.sol")
+    instruments = adapt(next(c for c in claims if c.kind == "AUTHORIZATION"),
+                        models=models, stack=stack)
+    names = [i.name for i in instruments]
+    assert "custody" in names
+    assert any(name.startswith("scan:") for name in names)
+
+
+def test_a_claim_no_instrument_expresses_is_untestable_not_clean():
+    claim = Claim(text="the bananas are yellow and safe", file="x.sol", line=1,
+                  kind="UNCLASSIFIED")
+    instruments = adapt(claim, models={}, stack=())
+    assert instruments, "a claim always yields an instrument decision"
+    assert all(not i.available for i in instruments)
+    assert all(i.reason for i in instruments if not i.available)
+
+
+# --------------------------------------------------------------------------- #
+# Falsification: the false claim breaks, the true one holds
+# --------------------------------------------------------------------------- #
+
+def test_the_false_claim_is_broken_with_evidence_naming_the_payout():
+    result = audit(FIXTURES / "ClaimedVault.sol")
+    broken = result.broken
+    assert broken, render(result)
+    assert any("sweep" in item for verdict in broken for item in verdict.evidence)
+    assert all(verdict.instrument for verdict in broken)
+
+
+def test_the_guarded_twin_holds_the_same_claims():
+    """The control is the whole claim: identical comments, one guard different."""
+    result = audit(FIXTURES / "HonestVault.sol")
+    assert not result.broken, render(result)
+    assert result.verdicts
+    assert all(v.verdict in {"HOLDS_IN_BOUND", "UNTESTABLE", "SUSPECT"}
+               for v in result.verdicts)
+
+
+def test_a_bounded_negative_never_reads_as_a_clean_protocol():
+    result = audit(FIXTURES / "HonestVault.sol")
+    clean, reason = result.clean
+    assert clean is False
+    assert "bounded negative" in reason
+
+
+def test_a_tree_that_states_nothing_says_so():
+    result = audit("tests/fixtures/solvency/VulnerableBank.sol")
+    text = render(result)
+    assert "no claim found" in text or result.verdicts
+    if not result.claims:
+        assert "not a clean tree" in text
+
+
+def test_the_report_names_the_bound_for_every_negative():
+    result = audit(FIXTURES / "HonestVault.sol")
+    text = render(result)
+    assert "HOLDS_IN_BOUND" in text
+    assert "bound:" in text

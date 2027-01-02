@@ -504,4 +504,25 @@ SOLIDITY_RULES: tuple[ScanRule, ...] = (
                  "large transfer be split into several that each pass.",
        question="Can I split one transfer across transactions to stay under the "
                 "per-transaction limit?"),
+    _r("sol-self-balance-credit", "accounting-manipulation", "high",
+       r"(?:balances|deposits|credits|shares|owed)\s*\[[^\]]{0,80}\]\s*\+=\s*[^;]{0,120}?"
+       r"address\s*\(\s*this\s*\)\s*\.balance",
+       guard=r"transferFrom\s*\(\s*msg\.sender|msg\.value",
+       guard_lines=3,
+       rationale="A credited balance raised from the contract's own balance counts "
+                 "value the protocol emitted as a fresh deposit, so each payout "
+                 "manufactures the deposit that justifies the next one and the "
+                 "protocol pays the attacker with its own float.",
+       question="Can I make the protocol send value to itself and have this path "
+                "count it as a new deposit?"),
+    _r("sol-receive-credits-unfunded", "accounting-manipulation", "high",
+       r"receive\s*\(\s*\)\s*(?:external\s+)?payable\s*\{[\s\S]{0,240}?"
+       r"(?:balances|deposits|credits|shares)\s*\[[^\]]{0,80}\]\s*\+=",
+       guard=r"msg\.value",
+       guard_lines=2,
+       rationale="A payable fallback that credits a ledger from whatever arrives, "
+                 "instead of from the value this call carried, counts the "
+                 "protocol's own refund or rebate as somebody's deposit.",
+       question="Can I route the protocol's own payout back in so it is credited "
+                "as a deposit?"),
 )

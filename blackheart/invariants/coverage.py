@@ -87,11 +87,11 @@ CATEGORY_EXTRA_KINDS: dict[str, tuple[str, ...]] = {
                                 "harvest", "restaking",
                                 "fabricated-collateral", "ledger-desync",
                                 "valuation-inconsistency", "mechanism-feedback",
-                                "wrap", "cast", "v4-lock"),
+                                "wrap", "cast", "v4-lock", "credit-loop"),
     "unbacked-debt": ("native-yield-mint", "bridge-remote-credit",
                       "bridge-fill-replay",
                       "fabricated-collateral", "valuation-inconsistency",
-                      "param-unvalidated"),
+                      "param-unvalidated", "credit-loop"),
     "asset-theft": ("native-yield-mint", "bridge-remote-credit",
                     "valuation-inconsistency", "mechanism-feedback", "lst"),
     "cross-chain-replay": ("chain-account",
@@ -345,6 +345,14 @@ KIND_NOTE: dict[str, str] = {
                      "deposit's asymmetric rollback and a swallowed 'update rejected' "
                      "let 100 tsTON become ~2.2M tsTON of collateral and ~$1.21M was "
                      "borrowed out",
+    "credit-loop": "the credit ledger accepts an inbound event the protocol itself "
+                   "can emit, so the protocol's own payout manufactures the deposit "
+                   "that justifies the next payout and its own balance is drained "
+                   "with no money moving; the same transfer re-credited (no "
+                   "idempotency key) and a credit attributed to an account that never "
+                   "funded it reach the same loop -- the Relay (January 2027) shape, "
+                   "~40 round trips and ~1,253 ETH paid against deposits nothing "
+                   "backed",
     "wash-trade-reward": "a reward paid on gross trading volume with no cost, so a "
                          "wash trade (net-zero exposure) farms a reward that no real "
                          "economic activity backs; the reward exceeds the fees paid -- "

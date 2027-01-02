@@ -1,0 +1,198 @@
+"""Mine the claims a project makes about its own safety.
+
+A claim is a sentence that asserts something *cannot* happen -- "only the owner
+can", "funds can only leave through", "the rate cannot be manipulated", "audited
+and safe". A bare description is not a claim and is never mined, because a claim
+that states nothing cannot be falsified and testing it would be theatre.
+
+The vocabulary is deliberately small and the classification is by *what would
+have to be true*, not by the words alone: a sentence naming an authority subject
+with a modal is an authorization claim, one naming a total is a supply claim, and
+so on. A sentence with a modal that names nothing recognisable is kept as
+``UNCLASSIFIED`` rather than dropped -- an unread claim is reported, never
+silently skipped.
+"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Iterable
+
+#: The words that make a sentence a claim rather than a description.
+MODALS = (
+    "only", "cannot", "can not", "can't", "never", "always", "guarantee",
+    "guaranteed", "guarantees", "safe", "safely", "trusted", "trustless",
+    "immutable", "atomic", "impossible", "prevent", "prevents", "ensure",
+    "ensures", "ensured", "must", "will not", "may not", "no one", "nobody",
+    "unauthorised", "unauthorized", "audited", "assume", "assumes", "assumption",
+)
+
+#: Claim kinds, each one a statement shape an instrument can falsify.
+CLAIM_KINDS = (
+    "AUTHORIZATION",   # only X may do Y / funds move only through Z
+    "CONSERVATION",    # the books balance / nothing is created or destroyed
+    "SUPPLY",          # the supply is capped / never exceeds backing
+    "NO_REENTRANCY",   # re-entering cannot change the outcome
+    "ORACLE",          # the price cannot be moved / is trusted
+    "ROUNDING",        # the conversion rounds in the protocol's favour
+    "ORDERING",        # order of calls does not matter / cannot be front-run
+    "UNIQUENESS",      # one handle, one owner / no duplicate binding
+    "UPGRADE",         # the implementation cannot change / only the owner upgrades
+    "UNCLASSIFIED",
+)
+
+_AUTHORITY = (
+    "owner", "admin", "governance", "governor", "role", "operator", "keeper",
+    "guardian", "authorised", "authorized", "privileged", "signer", "multisig",
+    "controller", "curator", "manager", "only",
+)
+_VALUE = (
+    "funds", "balance", "ether", "token", "asset", "collateral", "deposit",
+    "withdraw", "transfer", "payout", "liquidity", "reserve", "treasury",
+)
+_SUPPLY = ("supply", "total", "cap", "mint", "backing", "issued", "shares")
+_ORACLE = ("price", "oracle", "rate", "quote", "twap", "feed", "exchange")
+_ROUNDING = ("round", "rounding", "precision", "truncat", "decimal", "wei")
+_ORDER = ("order", "front-run", "frontrun", "sandwich", "sequence", "atomic",
+          "same transaction", "mev")
+_UNIQUE = ("unique", "duplicate", "one-to-one", "replay", "nonce", "reuse")
+_UPGRADE = ("upgrade", "implementation", "proxy", "delegatecall", "beacon")
+_REENTRY = ("reenter", "re-enter", "reentr", "re-entr", "recursi",
+            "re-cursi", "callbak", "call-bak")
+
+_SENTENCE = re.compile(r"[^.!?\n]{12,400}[.!?]?")
+_COMMENT = re.compile(r"^\s*(?:///|//!|//|#|\*|/\*\*?)")
+
+
+@dataclass(frozen=True)
+class Claim:
+    """One thing the project says cannot happen."""
+
+    text: str
+    file: str
+    line: int
+    kind: str
+    subject: tuple[str, ...] = ()
+    #: The verbatim line(s) the claim came from -- evidence, not paraphrase.
+    quote: str = ""
+    source: str = "code"          # code | docs
+
+    def __str__(self) -> str:
+        return f"{self.kind} {self.file}:{self.line} {self.text.strip()[:88]}"
+
+
+def _kind_of(sentence: str) -> tuple[str, tuple[str, ...]]:
+    low = sentence.casefold()
+    subject = tuple(sorted({word for word in re.findall(r"[A-Za-z_][A-Za-z0-9_]{2,}",
+                                                         sentence)
+                            if word.casefold() in
+                            (_AUTHORITY + _VALUE + _SUPPLY + _ORACLE + _ROUNDING
+                             + _ORDER + _UNIQUE + _UPGRADE + _REENTRY)}))
+    if any(word in low for word in _REENTRY):
+        return "NO_REENTRANCY", subject
+    if any(word in low for word in _UPGRADE):
+        return "UPGRADE", subject
+    if any(word in low for word in _UNIQUE):
+        return "UNIQUENESS", subject
+    if any(word in low for word in _ROUNDING):
+        return "ROUNDING", subject
+    if any(word in low for word in _ORACLE):
+        return "ORACLE", subject
+    if any(word in low for word in _ORDER):
+        return "ORDERING", subject
+    if any(word in low for word in _SUPPLY):
+        return "SUPPLY", subject
+    if any(word in low for word in _AUTHORITY) and any(w in low for w in _VALUE):
+        return "AUTHORIZATION", subject
+    if any(word in low for word in ("balance", "conserv", "created", "destroyed",
+                                    "accounted", "solven")):
+        return "CONSERVATION", subject
+    if any(word in low for word in _AUTHORITY):
+        return "AUTHORIZATION", subject
+    return "UNCLASSIFIED", subject
+
+
+def _is_claim(sentence: str) -> bool:
+    low = sentence.casefold()
+    return any(modal in low for modal in MODALS) and len(low.split()) >= 4
+
+
+def _claims_from_text(text: str, *, file: str, first_line: int,
+                      source: str) -> list[Claim]:
+    claims: list[Claim] = []
+    for match in _SENTENCE.finditer(text):
+        sentence = match.group(0)
+        if not _is_claim(sentence):
+            continue
+        kind, subject = _kind_of(sentence)
+        line = first_line + text[:match.start()].count("\n")
+        claims.append(Claim(text=" ".join(sentence.split()), file=file, line=line,
+                            kind=kind, subject=subject, quote=sentence.strip(),
+                            source=source))
+    return claims
+
+
+def _comment_blocks(source: str) -> Iterable[tuple[str, int]]:
+    """Contiguous runs of comment lines, with the line they start on."""
+    run: list[str] = []
+    start = 0
+    for number, line in enumerate(source.splitlines(), start=1):
+        if _COMMENT.match(line):
+            if not run:
+                start = number
+            run.append(_COMMENT.sub("", line).strip())
+        else:
+            if run:
+                yield " ".join(part for part in run if part), start
+                run = []
+    if run:
+        yield " ".join(part for part in run if part), start
+
+
+_SOURCE_SUFFIXES = (".sol", ".vy", ".rs", ".go", ".move", ".cairo", ".js", ".ts")
+_DOC_SUFFIXES = (".md", ".txt", ".rst")
+
+
+def extract_claims(root: str | Path, *, docs: Iterable[str | Path] = ()
+                   ) -> list[Claim]:
+    """Every falsifiable claim the tree and its documents make.
+
+    Code comments first (a NatSpec ``@dev`` block is where an author states what
+    they believe), then the documents -- a security section, an audit response, a
+    README that says "audited".
+    """
+    root_path = Path(root)
+    claims: list[Claim] = []
+    paths = [root_path] if root_path.is_file() else sorted(root_path.rglob("*"))
+    for path in paths:
+        if not path.is_file():
+            continue
+        suffix = path.suffix.casefold()
+        if suffix not in _SOURCE_SUFFIXES and suffix not in _DOC_SUFFIXES:
+            continue
+        if any(part in {".git", "node_modules", "lib", "vendor", "out", "cache"}
+               for part in path.parts):
+            continue
+        try:
+            text = path.read_text(errors="ignore")
+        except OSError:
+            continue
+        relative = str(path.relative_to(root_path.parent)
+                       if root_path.is_file() else path.relative_to(root_path))
+        if suffix in _DOC_SUFFIXES:
+            claims.extend(_claims_from_text(text, file=relative, first_line=1,
+                                            source="docs"))
+            continue
+        for block, start in _comment_blocks(text):
+            claims.extend(_claims_from_text(block, file=relative, first_line=start,
+                                            source="code"))
+    for extra in docs:
+        path = Path(extra)
+        if not path.is_file():
+            continue
+        claims.extend(_claims_from_text(path.read_text(errors="ignore"),
+                                        file=str(path), first_line=1,
+                                        source="docs"))
+    return claims

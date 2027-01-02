@@ -606,6 +606,143 @@ replace this with "no record means permission": that removes the one condition
 the operator's word cannot override. Acceptance bar:
 `tests/test_authz_envelope.py`.
 
+## A witness becomes an executable bundle, and the bundle is executed
+
+`blackheart/exploit/bundle.py` (`blackheart exploit`) is the last mile: a
+certified witness becomes the artifact an exploit bot holds -- an ordered list of
+`(from, to, calldata, value)` steps against a deployed address -- and that bundle
+runs on a local fork so the claim is measured on real code. It adds no search:
+detection stays with the certifier, the planner and the relations engine.
+
+Five rules are load-bearing. **Nothing is invented**: the ABI comes from the
+contract's own declarations, and a step whose argument the witness does not carry
+is refused by name, because an invented argument is a different call. **An actor
+is an account, not a label**: `--actors` maps the model's names to addresses and a
+label with no mapping is refused. **Forking is a read, sending is not**: the
+upstream RPC may be public (a mainnet fork is exactly that), while every message
+goes to an `anvil` this process started on loopback, and `broadcast()` refuses by
+name -- there is no signing path. **An unpriced gain is never a profit**: a token
+that moved with no declared price is `UNPRICED`. And **a revert is measured too**:
+the delta decides, so a partial sequence that still moved value is reported as it
+is.
+
+Measured end to end on `tests/fixtures/unfunded_credit/CreditVault.sol`, compiled
+with forge and deployed on a local anvil: a real user deposits 1 ETH, the bundle
+runs `credit(attacker, 1 ETH)` then `claim()`, and reports `EXECUTED`,
+`attacker ether delta 0.99987 ETH`, `PROFITABLE`, vault left `0.0 ETH` -- a real
+drain. The first run against an **empty** vault reverted, which is the honest
+lesson a model cannot state: the defect needs somebody else's money present to
+become a theft. Acceptance bar: `tests/test_exploit_bundle.py` (the live case is
+`-m slow` and skips without `anvil`/`forge`); see `docs/EXPLOIT.md`.
+
+**Borrowed capital is a first-class part of the bundle.** `--capital` states a
+flash loan, the attacker is funded with `capital + own_capital` (never with a
+simulation balance it did not have to return), and the debt is subtracted before
+anything counts: `net = held - debt`, profit `= net - own_capital`. A bundle that
+cannot cover its debt is `UNREPAID` -- a real lender would revert it -- so it is
+never reported as a profit. Measured on the same two steps with a 1 ETH victim
+deposit: funded with simulation money the delta is 0.99987 ETH, and funded by a
+1 ETH loan the bundle holds 1.99989 ETH, owes 1.0009 ETH and nets 0.99899 ETH --
+**own capital 0, profitable, vault empty**. That is the difference between "the
+attacker has money" and "the attacker borrowed it and still came out ahead", and
+it is the number a flash claim has to be made of. The loan is an accounting
+composition; an Aave-style `flashLoan` callback contract is the next step.
+
+**The attacker's contract exists, and the loan is real.** `blackheart/exploit/
+contracts/` carries `FlashLender` + `FlashBorrower`, compiled with the tree's own
+toolchain and deployed on the local node (`exploit/flash.py`); `flash_bundle`
+compiles a witness into **one** `attack(amount, calls)` transaction that borrows,
+executes, repays and sweeps. Inside the borrower the target sees
+`msg.sender == borrower`, so the witness's attacker actor is bound to the
+borrower's address, not to the sending EOA -- a real distinction that decides
+whether the calldata addresses the right party. Measured on the fixture: one
+transaction, 548 bytes, attacker +0.99898 ETH, the lender back to its funded
+balance **plus the fee**, vault empty. The repayment rule is enforced twice on
+purpose -- the accounting path reports `UNREPAID`, and the lender's own `require`
+reverts the whole transaction -- so a bundle cannot lie past both.
+
+**A dormant defect has a measured detonation threshold.** A broken relation is a
+statement about code, not about the world: the same bundle reverts against an
+empty vault and pays out once somebody's money is in it. `exploit/preconditions.py`
+(`exploit --sweep-setup`) re-runs one bundle under a swept dimension and reports
+the smallest value at which it turns profitable, bisecting to the boundary --
+measured on the fixture as `victim_deposit >= 1e18`, with `1e17` still reverting.
+A sweep that never profits is `DORMANT` (a bounded negative, never a safe target),
+a setup that could not run is `UNKNOWN`, and the reported number is a threshold an
+operator can watch. This is the honest form of staying ahead: derive the class
+from structure, prove it with a bundle, then measure when it goes live -- not a
+prediction of an undescribed class from nothing.
+
+**And a class can be minted that nobody described.** `blackheart/relations/
+generate.py` (`blackheart relations novel --source PATH`) instantiates laws over
+the state the code actually keeps -- every ledger against the cash in its own
+contract, every part against its whole, every payout against the quantity it
+claims to reduce -- and uses **agreement among siblings as the oracle**: the
+operations that keep the law are the baseline, the one that does not is the
+candidate. The class is defined by the outlier, so it never has to exist in a
+catalogue; the category is looked up *after* the find. Measured on the fixture:
+`bounded-by:CreditVault.deposits~CreditVault.__balance__@CreditVault.credit`,
+minted from source with no hint, while the guarded twin mints nothing.
+**Precision is the whole game and it is measured**: the first law space fired on
+5 of 17 guarded twins because swept model inputs and counters were being paired
+with cash, and the unsound `together` law was false for any contract that may hold
+a donation. Two rules fixed it -- a model *input* is never a ledger, and a pair
+must be **denominated** (some operation moves ledger and cash by the same amount)
+-- after which **0 of 17 guarded twins fire** and `AsmBank`/`HolderVault` are
+still minted. A minted class is a candidate: certify, bundle and price it before
+calling it anything.
+
+**The class runs in one command.** `relations novel --exploit --address A --rpc R`
+takes the witness the probe already carries (breaking operation, actor,
+parameters), appends the payout the model *declares* (a payout needing arguments is
+reported absent, never invented), runs it against the target and prices it --
+measured `PROFITABLE`, attacker +0.99987 ETH, from source with no catalogue. A
+symbolic argument is **measured, not guessed**: every reading of a name that stands
+where an address belongs is run and printed. And a lesson worth keeping: the same
+bundle drained the vault on the node that owned the state and moved **nothing** on
+a fork of that node, because a forked node signs an impersonated account's
+transaction with its own default sender, so the payout landed on an address the
+bundle never measured and the run read `NOT PROFITABLE`. `bundle.local_node` uses a
+loopback node directly and forks only a remote one, where the fork is the only
+read-only way in.
+
+**A token loan is Aave's shape, not the ETH one with a different unit.**
+`FlashLenderERC20`/`FlashBorrowerERC20` transfer the asset, call
+`executeOperation`, and pull the amount plus the premium back with `transferFrom`
+-- so the borrower must approve inside the callback or the transaction reverts.
+Measured on `tests/fixtures/flash_erc20`: one transaction, no capital of the
+attacker's own, the vault goes 2e18 -> **0**, the lender ends at **1e18 +
+premium**, and the attacker keeps **1e18 - premium**; the guarded twin rejects
+the same loan and the victim keeps the money. Two defects it exposed, both fixed
+where they live: `build_bundle` sent every step to the bundle target, so an
+`approve` aimed at the token went to the vault (a step may now carry its own
+`to`), and `deploy` read the receipt once -- an accepted transaction is not a
+mined one, so the receipt is polled.
+
+## Attack what the project says about itself
+
+An audited protocol is a survivor of other people's assumptions, so what is left is
+often a **claim that is false** rather than a shape nobody scanned for. "Only the
+owner can move funds." "Funds can only leave through `withdraw`." Those sentences
+are published, relied on, and tested by nothing. `blackheart/claims/` (`blackheart
+claims audit --source PATH [--docs FILE]`) mines them from NatSpec, comments and
+the project's own documents, classifies each by *what would have to be true*, and
+then -- adaptively, from the tree's stack, the invariants its model actually
+derives, and what is installed -- picks the instrument that can falsify it. The
+verdicts are not interchangeable: `BROKEN` (a witness), `SUSPECT` (a static lead),
+`HOLDS_IN_BOUND` (a bounded negative, never a proof), `UNTESTABLE` (with the
+reason), `NO_MODEL`. The load-bearing instrument is `custody`, the executable form
+of "only X may move funds": a payout that reads a per-caller claim or compares the
+caller to an authority is guarded -- even when the model could not lower that check
+into a guard -- and a payout that consults nothing about its caller pays anyone.
+It is measured from the rest state **and** a funded one, because a vault holds
+nothing before it is funded and every payout would otherwise move zero. Measured on
+`tests/fixtures/claimed_safe`, where two trees publish identical comments and
+differ by one guard: `ClaimedVault` **BROKEN** on 3 claims (evidence names the
+unguarded `sweep`), `HonestVault` **HOLDS_IN_BOUND** on 2. Exit 0 broken, 1 held,
+2 nothing audited; a tree that states nothing prints "not a clean tree". Acceptance
+bar: `tests/test_claims.py`; see `docs/CLAIMS.md`.
+
 ## A claim is grounded in an artifact, or it is not made
 
 `blackheart/grounding/` (`blackheart ground`) is the mechanical half of "a guess is
@@ -962,7 +1099,7 @@ import closure).
   Go, Rust/Substrate, TON FunC/Tact, Kotlin, Swift, Scala, Dart, Elixir, Perl,
   Lua, Zig, Objective-C, HTML/Templates, Shell, SQL, Protobuf, and the seven
   infrastructure manifests — 34 languages) plus a generic secrets/debug pack over
-  every text file. 307 rules in total: the Solidity pack carries 52 and names
+  every text file. 309 rules in total: the Solidity pack carries 54 and names
   every objective category except the three MCP boundary
   classes, and the web pack carries 60 across eight languages (`docs/WEB.md`).
   Every rule has a guard so the guarded twin stays clean, every
@@ -3860,7 +3997,40 @@ close. Register: `docs/ROAD_TO_9.md`.
   available; a graph property, so it is evaluated as a dead end over reverse
   reachability, and only an **expanded** state can be one -- an unexpanded
   frontier leaf made every leaf a false dead end, and a truncated search is not
-  evaluated at all). The probe is the **one-hop neighbourhood**, not the reset
+  evaluated at all).
+  An eighth family is proposed from **structure, not behaviour**, and it is the
+  answer to "why does a class have to happen before we can find it": `funding`
+  states that a credit ledger may only grow by value that actually arrived,
+  derived from the code's own accounting shape (a ledger some operation credits,
+  beside the cash meant to fund it) and marked `structural=True`. A structural
+  family carries its **own oracle** -- the same epistemic pattern as the source
+  model's `outflow` rule: the claim comes from what the code *is*, and the search
+  falsifies it -- so a class nobody has named is `UNNAMED` with a witness instead
+  of `UNVERIFIED`/`UNTESTABLE` for want of a twin. It is narrow on purpose: only
+  a step that grew the ledger while *nothing at all* arrived is a violation; a
+  per-actor cash ledger (`__ether__`) is never read as credit (paying a claimant
+  grows it while the balance falls -- that false accusation was caught on the
+  fixture); and a ledger no probe grew is never proposed. Measured:
+  `tests/fixtures/unfunded_credit/PointsVault.sol`, a points ledger no derived
+  invariant covers, is `UNNAMED_RELATION_BROKEN` on `funding:PointsVault.points`
+  with witness `attacker:award`; its funded sibling ledger holds and the guarded
+  `SafeCreditVault` is not accused. Acceptance bar:
+  `tests/test_relations_structural.py`.
+  A ninth family is structural for the same reason: `coverage` states that a
+  claim ledger never exceeds the cash backing it, and it is proposed **only when
+  a probe proved the unit** -- one step credited the ledger and moved the cash by
+  the same amount, another debited both by the same amount -- so a vault whose
+  shares are not denominated in its assets is never accused (measured: not
+  proposed on `harnesses/erc4626/src`, not on a points ledger, proposed and
+  holding on the guarded credit vault, proposed and broken on the vulnerable
+  one). `idempotency` was **considered and refused**: an operation that credits
+  on an external identifier must not credit twice, but "the same call twice" is
+  also two legitimate deposits, and separating a replay from a second deposit
+  needs the *semantics* of the identifier, which structure does not carry. The
+  sound part of that class -- a credit with nothing arriving -- is already
+  `funding`. Refusing to propose it is the difference between staying ahead and
+  accusing every payable function called twice.
+  The probe is the **one-hop neighbourhood**, not the reset
   state: probing only from reset proposed "never decreases" for a balance
   designed to decrease and the pair filter reported an ordinary withdraw as a
   class. Behaviour cannot be its own oracle (a defect masks the relation that
@@ -4459,6 +4629,35 @@ doctrine, the document and every role prompt) and by `skills/ledger-desync/`;
 doc: `docs/LEDGER_DESYNC.md`.
 `differential --target NAME` runs one pair, so a catalogue entry's replay hint is
 a runnable command. Acceptance bar: `tests/test_ledger_desync.py`.
+
+## A payout that manufactures the next deposit is an attack surface
+
+`blackheart/invariants/credit_loop_targets.py`, `blackheart differential --target
+credit-loop`. Relay (January 2027) was not broken into: the attacker made the
+protocol send value to itself and the deposit-recognition path counted every
+round trip as a fresh deposit, so the protocol's own solvers paid each one out --
+~40 round trips, ~1,253 ETH against deposits nothing backed, every chain paused.
+The class is that **the credit ledger accepts an event the protocol itself can
+emit**, and the payout path is what emits it. Three recognition defects reach the
+same loop: the protocol's own round trip (`self_transfer`), the same transfer
+credited twice with no idempotency key (`reindex`), and a credit attributed to an
+account that never funded it (`spoof`). The invariants are
+`unpaid-receipts-cover-claims`, `payouts-never-exceed-receipts` and
+`treasury-never-negative`; the guarded twin ignores self-emitted value, keys every
+credit, requires a pull from the credited account and bounds a payout by real
+unclaimed receipts. The pair is `credit-loop` / `credit-loop-guarded`, registered
+and in `DIFFERENTIAL_PAIRS`, mapped to `accounting-manipulation` and
+`unbacked-debt` (`coverage.KIND_NOTE["credit-loop"]`), named by the
+`relay-2027-credit-loop` catalogue entry, by two source rules
+(`sol-self-balance-credit`, `sol-receive-credits-unfunded`) and by the
+`self-funded-credit-loop` manipulation primitive, so the ideation layer raises the
+lead on source it has never seen (measured: top lead at 0.95 on a Relay-shaped
+contract); doc: `docs/CREDIT_LOOP.md`. Measured on that contract, `pipeline
+--source --manipulation` certifies **NO VIOLATION** and names both rules as
+uncertified leads -- the generic derived invariants do not express
+credit-coverage, so the engine says "I see the shape and cannot certify it"
+rather than reading clean. Deriving that invariant from source is the named next
+step. Acceptance bar: `tests/test_credit_loop.py`.
 
 ## The financial model is part of the attack surface
 

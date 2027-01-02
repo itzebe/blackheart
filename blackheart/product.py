@@ -274,6 +274,7 @@ COMMAND_GROUPS: dict[str, tuple[str, ...]] = {
         "evaluate", "evmbench", "symbolic-harness", "differential-fuzz", "properties",
         "search", "dedupe", "vrp", "manipulation", "financial", "metamorphic", "market", "incidents", "falsify", "semantic", "plan", "solve",
         "chain-matrix", "ways", "pqc", "logic-review", "relations", "unnamed", "assumption", "guard-trace", "flash", "apparatus",
+        "claims",
         "code-query",
         "formulate", "aede", "poison",
         "web-probe", "web-crawl", "web-scan", "web-congruence", "web-setup", "web3", "oob",
@@ -287,7 +288,7 @@ COMMAND_GROUPS: dict[str, tuple[str, ...]] = {
     "Evidence & findings": (
         "findings", "baseline", "retest", "export", "audit", "report", "verify", "triage",
         "impact", "novelty",
-        "integrity", "engagement", "engage", "demonstrate", "repro",
+        "integrity", "engagement", "engage", "demonstrate", "repro", "exploit",
     ),
     "Bounty & intelligence": (
         "preflight", "known-issues", "bounty", "recruit", "watch", "monitor", "scoreboard",

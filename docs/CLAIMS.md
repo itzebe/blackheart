@@ -1,0 +1,96 @@
+# Claims — attack what the project says about itself
+
+A protocol that has been audited is a survivor of other people's assumptions. What
+is left is rarely a shape nobody scanned for; it is a **claim that is false**.
+
+> "Only the owner can move funds out of this vault."
+> "Funds can only leave through `withdraw`."
+> "The rate cannot be manipulated in one transaction."
+
+Those sentences are published in NatSpec, in a README, in an audit response. Users
+and auditors rely on them. Nothing in a rule pack tests them, and no invariant is
+derived from them, because they are prose.
+
+`blackheart claims audit` makes them the target.
+
+    blackheart claims audit --source PATH [--docs FILE ...] [--depth N] [--json]
+
+## What it does
+
+1. **Mines the claims.** NatSpec blocks, code comments and the project's own
+   documents. A sentence is a claim only when it carries a modal -- *only, cannot,
+   never, always, guaranteed, safe, trusted, immutable, audited, assume* -- and
+   names something a bug could falsify. A description asserts nothing and is never
+   mined: testing it would be theatre.
+2. **Classifies it by what would have to be true.** `AUTHORIZATION`,
+   `CONSERVATION`, `SUPPLY`, `NO_REENTRANCY`, `ORACLE`, `ROUNDING`, `ORDERING`,
+   `UNIQUENESS`, `UPGRADE`, or `UNCLASSIFIED` -- which is kept and reported, never
+   dropped.
+3. **Adapts the instrument to this tree.** The instrument is chosen from three
+   facts about *this* target: its stack, the invariants the model actually derives,
+   and what is installed. The same claim on a Solidity vault and on a Rust pallet
+   is attacked by different machinery.
+4. **Falsifies.** An executable check where one exists, a static lead where only a
+   rule reaches it, and an explicit reason where nothing does.
+
+## The verdicts are not interchangeable
+
+| verdict | meaning |
+|---|---|
+| `BROKEN` | an executable check produced a witness that contradicts the claim. The only verdict that is a finding. |
+| `SUSPECT` | a static rule points at the claim; no witness yet. |
+| `HOLDS_IN_BOUND` | every available instrument ran and found nothing, within the bound printed beside it. A bounded negative, never a proof. |
+| `UNTESTABLE` | nothing here could reach the claim, and the reason is given. |
+| `NO_MODEL` | the tree yielded no model, so nothing was tested at all. |
+
+Exit codes: **0** a claim was broken, **1** every claim held within its bound,
+**2** nothing could be audited (no claim, or no model). A tree that states nothing
+about its own safety prints *"no claim found ... this is not a clean tree"*.
+
+## The instruments
+
+- **`custody`** -- the executable form of "only X may move funds". A payout that
+  reads a per-caller claim, or compares the caller to an authority, is guarded and
+  is not a violation -- even when the model could not lower that check into a
+  `guard`. A payout that consults nothing about its caller pays anyone. Measured
+  from the rest state **and** from a funded one, because a vault holds nothing
+  before it is funded and every payout would otherwise move zero.
+- **`model:<family>`** -- the bounded-exhaustive certifier over the invariant
+  families the claim implies (`authorization`, `conservation`, `solvency`, `cap`,
+  `unique-binding`), at the depth and budget printed with the verdict.
+- **`asymmetry`** -- a guarded writer beside an unguarded writer of the same
+  authority slot: the claim failing on one path.
+- **`scan:<category>`** -- the language pack's rules for the claim's category. A
+  hit is a `SUSPECT`, never a `BROKEN`: a static match cannot break a claim.
+
+## Measured
+
+`tests/fixtures/claimed_safe` is a pair whose **comments are identical** and whose
+code differs by one guard:
+
+| tree | claims | verdict |
+|---|---|---|
+| `ClaimedVault.sol` -- `sweep(address)` has no guard | 3 | **BROKEN**, evidence `ClaimedVault.sweep moves 200 of the contract's value with no guard` |
+| `HonestVault.sol` -- `sweep` requires `msg.sender == owner` | 2 | **HOLDS_IN_BOUND** |
+
+That is the whole property: the same published claim, false in one tree and true in
+the other, and the layer tells them apart.
+
+## Honest limits
+
+- The miner reads prose. A claim written in a way the vocabulary does not recognise
+  is not mined, and a claim split across a sentence boundary may be missed. The
+  vocabulary is small on purpose: a false claim is worse than a missed one.
+- `custody` reasons about *the caller check*, not about every possible authority
+  model. A contract that authorises through a signature or a merkle proof is
+  guarded in a way this instrument does not read, so a `BROKEN` verdict on it would
+  need the witness to be re-read before it is believed.
+- A claim no instrument expresses is `UNTESTABLE`. That is a lead for a human, not
+  a result, and it is never counted as safety.
+
+## Acceptance bar
+
+`tests/test_claims.py` -- a claim is mined only when it states something
+falsifiable, the instrument is chosen from the tree rather than a fixed pipeline,
+the false claim breaks with evidence naming the payout, its guarded twin holds, and
+a bounded negative never reads as a clean protocol.

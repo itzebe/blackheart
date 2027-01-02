@@ -94,7 +94,33 @@ CASES: tuple[tuple[str, str, str], ...] = (
     ("sol-rate-limit-per-tx",
      "require(amount <= maxPerTx, \"cap\");\n_transfer(amount);",
      "require(amount <= maxPerTx && windowSent + amount <= windowLimit);\n_transfer(amount);"),
+    ("sol-self-balance-credit",
+     "function _settle() internal {\n"
+     "    deposits[msg.sender] += address(this).balance - credited;\n"
+     "}",
+     "function _settle(uint256 amount) internal {\n"
+     "    token.safeTransferFrom(msg.sender, address(this), amount);\n"
+     "    deposits[msg.sender] += amount;\n"
+     "}"),
+    ("sol-receive-credits-unfunded",
+     "receive() external payable {\n"
+     "    deposits[msg.sender] += pendingRefund;\n"
+     "}",
+     "receive() external payable {\n"
+     "    deposits[msg.sender] += msg.value;\n"
+     "}"),
 )
+
+
+def test_a_self_credit_that_pulls_from_the_caller_is_not_a_lead():
+    """The credit is funded by a pull from the credited account, so it is a deposit."""
+    src = ("function _settle() internal {\n"
+           "    uint256 owed = deposits[msg.sender];\n"
+           "    token.safeTransferFrom(msg.sender, address(this), owed);\n"
+           "    deposits[msg.sender] += address(this).balance - owed;\n"
+           "}")
+    fired = {flag.rule for flag in scan_text(src, "Fixture.sol", "Solidity")}
+    assert "sol-self-balance-credit" not in fired
 
 
 @pytest.mark.parametrize("rule,vulnerable,guarded", CASES)

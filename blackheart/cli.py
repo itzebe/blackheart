@@ -15358,6 +15358,203 @@ def cmd_unnamed(args: argparse.Namespace) -> int:
     return 1
 
 
+def cmd_exploit(args: argparse.Namespace) -> int:
+    """Compile a witness into a bundle and simulate it on a local fork.
+
+    Exit 0 when the bundle was built and, if asked, executed; 1 when the
+    simulation reverted; 2 when the bundle cannot be built or a refusal fired
+    (a non-loopback RPC, a missing argument, a symbolic actor with no address).
+    """
+    import json as _json
+
+    from .exploit.bundle import (BroadcastRefused, Capital, Unbuildable,
+                                 build_bundle, render_bundle, render_result,
+                                 simulate)
+
+    witness_path = Path(args.witness).expanduser()
+    if not witness_path.is_file():
+        print(f"exploit: witness not found: {witness_path}", file=sys.stderr)
+        return 2
+    try:
+        payload = _json.loads(witness_path.read_text(encoding="utf-8"))
+    except Exception as exc:  # noqa: BLE001 -- a bad witness is a report, not a crash
+        print(f"exploit: witness is not JSON: {exc}", file=sys.stderr)
+        return 2
+    steps = payload.get("steps") if isinstance(payload, dict) else payload
+    if not isinstance(steps, list):
+        print("exploit: the witness must be a list of steps or {'steps': [...]}",
+              file=sys.stderr)
+        return 2
+
+    actors: dict[str, str] = {}
+    if args.actors:
+        raw = args.actors
+        path = Path(raw).expanduser()
+        try:
+            actors = _json.loads(path.read_text(encoding="utf-8") if path.is_file() else raw)
+        except Exception as exc:  # noqa: BLE001
+            print(f"exploit: --actors is not JSON: {exc}", file=sys.stderr)
+            return 2
+        if not isinstance(actors, dict):
+            print("exploit: --actors must be a {name: address} object", file=sys.stderr)
+            return 2
+
+    contracts = []
+    if args.source:
+        from .ingest.solidity import scan_source
+
+        root = Path(args.source).expanduser()
+        files = [root] if root.is_file() else sorted(root.rglob("*.sol"))
+        for path in files:
+            try:
+                contracts.extend(scan_source(path.read_text(encoding="utf-8"), str(path)))
+            except Exception:  # noqa: BLE001 -- an unreadable file is skipped, named below
+                continue
+        if not contracts:
+            print(f"exploit: no Solidity surface found under {root}", file=sys.stderr)
+            return 2
+    if not contracts:
+        print("exploit: --source is required to resolve the witness's ABI "
+              "(the bundle is encoded from the contract's own declarations)",
+              file=sys.stderr)
+        return 2
+
+    try:
+        capital = None
+        if getattr(args, "capital", 0):
+            capital = Capital(int(args.capital), fee_bps=args.capital_fee_bps,
+                              asset=args.capital_asset or "")
+        bundle = build_bundle(steps, contracts, target=args.address,
+                              chain_id=args.chain, actor=args.actor,
+                              actors=actors, capital=capital,
+                              source=args.source or "")
+    except Unbuildable as exc:
+        print(f"exploit: cannot build the bundle: {exc}", file=sys.stderr)
+        return 2
+
+    sweep_report = None
+    if args.simulate and getattr(args, "sweep_setup", ""):
+        # One fork, one bundle, a swept setup: where does this detonate?
+        from .exploit.preconditions import refine, sweep as _sweep
+        from .metamorphic.fork import AnvilFork
+
+        try:
+            setup = _json.loads(args.sweep_setup)
+        except Exception as exc:  # noqa: BLE001
+            print(f"exploit: --sweep-setup is not JSON: {exc}", file=sys.stderr)
+            return 2
+        if not isinstance(setup, dict) or not setup.get("action"):
+            print("exploit: --sweep-setup must be a witness step with an action",
+                  file=sys.stderr)
+            return 2
+        values = [int(v) for v in str(args.sweep_values or "0,1").split(",") if v.strip()]
+        setup_actor = str(setup.get("actor") or "victim")
+
+        fork = AnvilFork(args.rpc, args.block or None)
+        fork.start()
+        try:
+            from .exploit.bundle import _address_for  # same rule as the bundle
+
+            fork.rpc("anvil_impersonateAccount", [
+                _address_for(setup_actor, actors)])
+            fork.set_balance(_address_for(setup_actor, actors), 10**20)
+
+            def runner(value: int):
+                snapshot = fork.snapshot()
+                try:
+                    step = dict(setup)
+                    params = dict(step.get("params") or {})
+                    params["__value__"] = int(value)
+                    step["params"] = params
+                    one, = [build_bundle([step], contracts, target=args.address,
+                                         chain_id=args.chain, actor=args.actor,
+                                         actors=actors)]
+                    simulate(one, fork=fork)
+                    return simulate(bundle, fork=fork)
+                finally:
+                    fork.revert(snapshot)
+
+            sweep_report = refine(args.sweep_axis, _sweep(args.sweep_axis, values, runner),
+                                  runner, steps=12)
+        except (BroadcastRefused, Unbuildable) as exc:
+            print(f"exploit: {exc}", file=sys.stderr)
+            return 2
+        finally:
+            fork.stop()
+
+    result = None
+    if args.simulate and sweep_report is None:
+        if not args.rpc:
+            print("exploit: --simulate needs --rpc (a local fork endpoint)",
+                  file=sys.stderr)
+            return 2
+        try:
+            result = simulate(bundle, rpc=args.rpc, block=args.block,
+                              tokens=args.token or (),
+                              own_capital=int(getattr(args, "own_capital", 0) or 0))
+        except BroadcastRefused as exc:
+            print(f"exploit: {exc}", file=sys.stderr)
+            return 2
+
+    if args.out:
+        out = Path(args.out).expanduser()
+        out.mkdir(parents=True, exist_ok=True)
+        (out / "bundle.json").write_text(_json.dumps(bundle.to_dict(), indent=2),
+                                         encoding="utf-8")
+        if result is not None:
+            (out / "simulation.json").write_text(
+                _json.dumps(result.to_dict(), indent=2), encoding="utf-8")
+
+    if sweep_report is not None and args.out:
+        (Path(args.out).expanduser() / "precondition.json").write_text(
+            _json.dumps(sweep_report.to_dict(), indent=2), encoding="utf-8")
+
+    if args.json:
+        print(_json.dumps({"bundle": bundle.to_dict(),
+                           "simulation": result.to_dict() if result else None,
+                           "precondition": sweep_report.to_dict()
+                           if sweep_report else None}, indent=2))
+    else:
+        print(render_bundle(bundle))
+        if result is not None:
+            print()
+            print(render_result(result))
+        if sweep_report is not None:
+            print()
+            print(sweep_report.render())
+    if result is not None and result.verdict == "REVERTED":
+        return 1
+    return 0
+
+
+def cmd_claims(args: argparse.Namespace) -> int:
+    """Mine a project's own safety claims and try to break each one.
+
+    Exit 0 when a claim was broken, 1 when every claim held within the bound its
+    instruments state, 2 when nothing could be audited (no claim, or no model).
+    """
+    from .claims import audit, render
+
+    command = getattr(args, "claims_cmd", None)
+    if command != "audit":
+        print("claims: choose a subcommand (audit)", file=sys.stderr)
+        return 2
+    try:
+        result = audit(args.source, docs=args.docs, depth=args.depth,
+                       budget=args.budget)
+    except Exception as exc:  # noqa: BLE001 -- an unreadable tree is a reason
+        print(f"claims audit: {exc}", file=sys.stderr)
+        return 2
+    if args.json:
+        import json as _json
+        print(_json.dumps(result.to_dict(), indent=2))
+    else:
+        print(render(result))
+    if not result.claims or not result.verdicts:
+        return 2
+    return 0 if result.broken else 1
+
+
 def cmd_relations(args: argparse.Namespace) -> int:
     _ready_source_tools(args)
     """Derive a target's own state algebra and falsify it.
@@ -15370,6 +15567,114 @@ def cmd_relations(args: argparse.Namespace) -> int:
     from .invariants.registry import differential_pairs, make_target
 
     command = getattr(args, "relations_cmd", None)
+    if command == "novel":
+        from .relations.generate import mint, render as render_minted
+        from .ingest.source_model import derive_model_target
+
+        if not args.source:
+            print("relations novel: --source names the file or tree to model",
+                  file=sys.stderr)
+            return 2
+        try:
+            derived = derive_model_target(args.source, contract=args.contract or None)
+        except Exception as exc:  # noqa: BLE001 -- a tree with no model is not clean
+            print(f"relations novel: no model derivable from {args.source}: {exc}",
+                  file=sys.stderr)
+            return 2
+        minted = mint(derived.target, cap=args.cap)
+        if args.exploit:
+            if not (args.address and args.rpc):
+                print("relations novel: --exploit needs --address and --rpc",
+                      file=sys.stderr)
+                return 2
+            from .exploit.bundle import simulate as _simulate, render_result
+            from .exploit.novel import bundle_for_class
+            from .exploit.bundle import local_node
+            from .ingest.solidity import scan_source
+
+            # The extraction step is read from the tree's own declarations.
+            surfaces: list = []
+            try:
+                source_path = Path(args.source)
+                if source_path.is_file():
+                    surfaces = list(scan_source(
+                        source_path.read_text(errors="ignore"), source_path.name))
+                else:
+                    from .control import load_source_tree
+                    for relative in load_source_tree(args.source):
+                        if str(relative).endswith(".sol"):
+                            surfaces.extend(scan_source(
+                                (source_path / relative).read_text(errors="ignore"),
+                                Path(relative).name))
+            except Exception:  # noqa: BLE001 -- a tree we cannot read is a reason
+                surfaces = []
+
+            import json as _json
+            actors = {}
+            if args.actors:
+                try:
+                    actors = {str(k): str(v) for k, v in
+                              _json.loads(args.actors).items()}
+                except Exception as exc:  # noqa: BLE001
+                    print(f"relations novel: --actors is not JSON: {exc}",
+                          file=sys.stderr)
+                    return 2
+            if not minted:
+                print("relations novel: no class minted, so there is nothing to run")
+                return 1
+            fork = local_node(args.rpc)
+            try:
+                # What the fork actually sees: a target with no code or no
+                # balance is a stale fork, and every bundle would read as a miss.
+                code = fork.rpc("eth_getCode", [args.address, "latest"])
+                balance = int(fork.rpc("eth_getBalance", [args.address, "latest"]), 16)
+                if code in ("0x", "0x0", ""):
+                    print(f"relations novel: no code at {args.address} on this fork",
+                          file=sys.stderr)
+                    return 2
+                print(f"target: {args.address} | balance {balance} wei | "
+                      f"code {len(code) // 2 - 1} bytes")
+                from .exploit.novel import symbolic_probes
+
+                for cls in minted[:3]:
+                    print(f"{cls.class_id}")
+                    best = None
+                    for label, symbolic in symbolic_probes(surfaces, args.address,
+                                                           actors):
+                        # Every probe is measured from the same world, or the
+                        # second one reads the first one's leftovers.
+                        snapshot = fork.snapshot()
+                        try:
+                            bundle = bundle_for_class(
+                                cls, surfaces, target=args.address,
+                                actors=actors, contract=args.contract,
+                                amount=args.amount, source=args.source,
+                                symbolic=symbolic)
+                            result = _simulate(bundle, fork=fork)
+                        except Exception as exc:  # noqa: BLE001 -- a refusal is a reason
+                            print(f"  {label}: not runnable: {exc}")
+                            continue
+                        finally:
+                            fork.revert(snapshot)
+                        print(f"  {label}: {result.verdict} "
+                              f"(attacker delta {result.attacker_ether_delta} wei)")
+                        if best is None or (result.attacker_ether_delta
+                                            > best[1].attacker_ether_delta):
+                            best = (label, result)
+                    if best is not None:
+                        print()
+                        print(render_result(best[1]))
+                    print()
+            finally:
+                fork.stop()
+            return 0 if minted else 1
+        if args.json:
+            print(_json.dumps({"source": args.source,
+                               "classes": [c.to_dict() for c in minted]}, indent=2))
+        else:
+            print(render_minted(minted))
+        return 0 if minted else 1
+
     if command == "peers":
         from .relations.discover import discover_peers
         try:
@@ -18802,6 +19107,24 @@ def build_parser() -> argparse.ArgumentParser:
                              help="the feed cache directory (default: beside the corpus)")
     les.set_defaults(func=cmd_lessons)
 
+    claims_parser = sub.add_parser(
+        "claims",
+        help="mine what a project says about its own safety and try to break it")
+    claims_sub = claims_parser.add_subparsers(dest="claims_cmd")
+    claims_audit = claims_sub.add_parser(
+        "audit",
+        help="falsify every safety claim the tree and its documents make")
+    claims_audit.add_argument("--source", required=True,
+                              help="the tree or file to audit")
+    claims_audit.add_argument("--docs", action="append", default=[],
+                              help="an extra document to mine (README, audit report)")
+    claims_audit.add_argument("--depth", type=int, default=2,
+                              help="certifier depth for modelled claims (default: 2)")
+    claims_audit.add_argument("--budget", type=int, default=40000,
+                              help="sequence budget for the certifier (default: 40000)")
+    claims_audit.add_argument("--json", action="store_true")
+    claims_parser.set_defaults(func=cmd_claims)
+
     rel = sub.add_parser(
         "relations",
         help="generate a target's own state relations and falsify them",
@@ -18838,6 +19161,31 @@ def build_parser() -> argparse.ArgumentParser:
                            help="state budget per member (default: 3000)")
     rel_peers.add_argument("--json", action="store_true", help="render the report as JSON")
 
+    rel_novel = relsub.add_parser(
+        "novel",
+        help="mint a bug class from the target's own algebra (no catalogue, no "
+             "incident: the code is its own oracle)")
+    rel_novel.add_argument("--source", required=True,
+                           help="a local source file or tree to derive the model from")
+    rel_novel.add_argument("--contract", default="",
+                           help="with a tree: the contract to model (default: the "
+                                "largest production contract)")
+    rel_novel.add_argument("--cap", type=int, default=96,
+                           help="cap on the laws instantiated (default: 96)")
+    rel_novel.add_argument("--exploit", action="store_true",
+                           help="build the bundle the class implies and run it "
+                                "against --address on a local fork")
+    rel_novel.add_argument("--address", default="",
+                           help="with --exploit: the deployed target to run against")
+    rel_novel.add_argument("--rpc", default="",
+                           help="with --exploit: the RPC to fork (a read)")
+    rel_novel.add_argument("--amount", type=int, default=0,
+                           help="with --exploit: the magnitude to use for the "
+                                "breaking step's numeric parameters")
+    rel_novel.add_argument("--actors", default="",
+                           help="with --exploit: JSON map of actor name to address")
+    rel_novel.add_argument("--json", action="store_true", help="render the classes as JSON")
+
     rel_pairs = relsub.add_parser(
         "pairs", help="sweep every differential pair and count validated relations")
     rel_pairs.add_argument("--depth", type=int, default=2,
@@ -18848,6 +19196,60 @@ def build_parser() -> argparse.ArgumentParser:
                            help="only the first N pairs (default: all)")
     rel_pairs.add_argument("--json", action="store_true", help="render the sweep as JSON")
     rel.set_defaults(func=cmd_relations)
+
+    exploit = sub.add_parser(
+        "exploit",
+        help="compile a certified witness into an executable bundle and simulate "
+             "it on a local fork (never signs, never broadcasts)",
+    )
+    exploit.add_argument("--witness", required=True,
+                         help="the witness JSON: a list of {action, actor, params} "
+                              "steps, as the certifier, planner or relations emit")
+    exploit.add_argument("--source", default="",
+                         help="a source tree or file: the ABI the bundle is encoded "
+                              "from (never guessed)")
+    exploit.add_argument("--address", required=True,
+                         help="the deployed address the bundle targets")
+    exploit.add_argument("--chain", type=int, default=1, help="chain id (default: 1)")
+    exploit.add_argument("--actors", default="",
+                         help='{"name": "0xaddress"} mapping the witness actors to '
+                              "accounts, as JSON or a JSON file")
+    exploit.add_argument("--actor", default="attacker",
+                         help="the actor whose gain is measured (default: attacker)")
+    exploit.add_argument("--token", action="append", default=[],
+                         help="an ERC20 whose balance is read before and after")
+    exploit.add_argument("--capital", type=int, default=0,
+                         help="borrow this much (a flash loan the bundle must "
+                              "repay before any profit counts)")
+    exploit.add_argument("--capital-fee-bps", type=int, default=9,
+                         dest="capital_fee_bps", help="loan fee in bps (default: 9)")
+    exploit.add_argument("--capital-asset", default="",
+                         help="the ERC20 the loan is denominated in "
+                              "(default: native ether)")
+    exploit.add_argument("--own-capital", type=int, default=0, dest="own_capital",
+                         help="what the attacker actually owns; it is funded and "
+                              "subtracted from the profit (default: 0)")
+    exploit.add_argument("--simulate", action="store_true",
+                         help="execute the bundle on a local fork and report what the "
+                              "real code did")
+    exploit.add_argument("--rpc", default="",
+                         help="the read-only upstream RPC the fork copies state from "
+                              "(public is fine: forking is a read; every message is "
+                              "sent to a local anvil on loopback)")
+    exploit.add_argument("--block", type=int, default=0,
+                         help="pin the fork at a block (0: the head)")
+    exploit.add_argument("--sweep-setup", default="", dest="sweep_setup",
+                         help="a setup witness step whose __value__ is swept (the "
+                              "victim's deposit): reports the value at which the "
+                              "bundle turns profitable")
+    exploit.add_argument("--sweep-values", default="", dest="sweep_values",
+                         help="comma-separated integers to try (default: 0,1)")
+    exploit.add_argument("--sweep-axis", default="setup_value", dest="sweep_axis",
+                         help="what the swept dimension is called")
+    exploit.add_argument("--out", default="",
+                         help="write bundle.json and simulation.json here")
+    exploit.add_argument("--json", action="store_true", help="render as JSON")
+    exploit.set_defaults(func=cmd_exploit)
 
     unnamed = sub.add_parser(
         "unnamed",

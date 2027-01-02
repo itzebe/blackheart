@@ -1199,6 +1199,40 @@ CATALOG: tuple[ManipulationPrimitive, ...] = (
                     "delegatecall loop and its accounting must be replayed.",
         references=("multicall msg.value reuse", "router accounting"),
     ),
+    ManipulationPrimitive(
+        id="self-funded-credit-loop",
+        name="Self-funded credit loop",
+        family="accounting",
+        mechanism="The deposit-recognition path credits an inbound transfer, and the "
+                  "payout path emits one, so the protocol's own payment is observed "
+                  "back as a fresh deposit: each payout manufactures the deposit that "
+                  "justifies the next one, and the protocol pays the attacker with its "
+                  "own float without any money moving. The same loop closes when the "
+                  "same transfer is credited twice (no idempotency key) or when a "
+                  "credit is attributed to an account that never funded it.",
+        impact="The protocol's own solver/relayer balance is drained by payouts "
+               "against deposits nothing backed; every user of that float loses.",
+        outcome=_RECEIVE,
+        levers=("transaction sequence", "account state"),
+        preconditions=("a credit path that recognises inbound transfers",
+                       "a payout that can emit a transfer back into that path"),
+        signals=("deposit", "credit", "balance", "refund", "rebate", "payout",
+                 "settle", "solver", "relayer", "indexer", "claim"),
+        required_any=("solver", "relayer", "indexer", "refund", "rebate"),
+        context_any=("deposit", "credit", "balance", "payout", "claim"),
+        absent_any=("idempotency", "processedTransfer", "usedHash", "seenNonce",
+                    "transferFrom(msg.sender"),
+        probe="Make the protocol pay itself (a refund, a rebate, a self-transfer), "
+              "then check whether that payment is credited as a new deposit and "
+              "settled again; compare the credited total and the payouts against the "
+              "value actually received.",
+        evidence="the credit recorded for the round trip, the value that actually "
+                 "entered, and the cumulative payout",
+        limitations="The indexer or solver that trusts the event is off-chain, so "
+                    "this models the accounting shape it trusts, not its code; the "
+                    "probe must run on the real deployment.",
+        references=("Relay, January 2027", "self-funded credit loop"),
+    ),
 )
 
 BY_ID: dict[str, ManipulationPrimitive] = {p.id: p for p in CATALOG}

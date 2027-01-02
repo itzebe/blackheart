@@ -109,6 +109,82 @@ Run on this repository's own 201-model differential corpus:
 3. Feed a `DIVERGENT` peer relation straight into `bounty gate` as a candidate,
    with the majority's behaviour as the reproduction's control.
 
+## The family that needs no oracle: `funding`
+
+Every family above is proposed from **behaviour**, so it needs an external oracle
+-- a declared invariant, a guarded twin, a majority of peer implementations, or
+the author's own NatSpec. That is why a class nobody has named reads `UNVERIFIED`
+("a lead with no oracle"): the engine can find the sequence and cannot judge it.
+
+`funding` is proposed from **structure**. The claim is that a credit ledger may
+only grow by value that actually arrived, and it is read from the code's own
+accounting shape: a ledger some operation credits, beside the cash that is meant
+to fund it. The relation is a transition property -- `sum(ledger)` may rise only
+if the cash rose in the same step -- so nothing at all arriving is the violation.
+The family marks itself `structural=True`, and that flag is what turns the status
+from `UNVERIFIED` into `UNNAMED`: the property is the code's own claim about
+itself, not an observation of how it happened to behave. This is the same
+epistemic pattern as the source model's `outflow` rule -- the claim comes from
+what the code *is*, and the search falsifies it -- which is why it is sound where
+"behaviour cannot be its own oracle" still holds.
+
+Three precision rules keep it from accusing correct code:
+
+- only a step that grew the ledger while **nothing at all** arrived is a
+  violation, so a vault that mints shares against assets (`shares != assets`) is
+  never accused;
+- a per-actor cash ledger (`__ether__`) is never read as credit -- paying a
+  claimant grows it while the contract's balance falls, and reading that as an
+  unfunded credit accused a correct vault on its own withdraw (caught on
+  `tests/fixtures/unfunded_credit`);
+- a ledger no probe grew is never proposed: there is no funding question to ask.
+
+Measured on `tests/fixtures/unfunded_credit/PointsVault.sol` -- a points ledger
+the model derives **no** invariant for -- the engine reports
+`UNNAMED_RELATION_BROKEN` on `funding:PointsVault.points` with witness
+`attacker:award`, while the funded `deposits` ledger beside it holds and the
+guarded `SafeCreditVault` is not accused. Before this family the same tree was a
+lead with no oracle. Acceptance bar: `tests/test_relations_structural.py`.
+
+Honest limit: the family reaches credit that grows with no inflow. It does not
+reach the Relay shape's *attribution* defect -- a transfer that did arrive, but
+was credited to the wrong account by an off-chain indexer -- because the on-chain
+artefact there is a shape correct code also produces. That one needs the indexer's
+semantics, and the engine says so rather than guessing.
+
+### `coverage`: the claim may never exceed what backs it
+
+The second structural family states that a claim ledger never exceeds the cash
+backing it, and it is a state predicate (`sum(ledger) <= sum(cash)`), so it
+reaches the payout leg that `funding` cannot: a protocol that pays out without
+reducing the claim, leaving more owed than it holds.
+
+The danger with this family is denomination: a vault's shares are not its
+assets, so a naive proposal would accuse every correct ERC-4626 vault the moment
+the share price left 1.0. The family is therefore proposed **only when a probe
+proved the unit** -- one step credited the ledger and moved the cash by the same
+amount, and another step debited both by the same amount. A ledger in a different
+unit never satisfies both directions and is never proposed.
+
+Measured: proposed and **broken** on `CreditVault` (1000 credited against an
+empty till), proposed and **holding** on the guarded `SafeCreditVault`, not
+proposed for the points ledger, not proposed on `harnesses/erc4626/src`, and the
+guarded accounting vault reports zero candidates.
+
+### `idempotency`: considered, and refused
+
+The obvious third family is "the same event must not credit twice" (the replay
+shape). It is **not** proposed, and the reason is a property of the claim rather
+than of the engine: applying the same operation twice is also two legitimate
+deposits, and telling a replay from a second deposit requires the *semantics* of
+the identifier the caller supplies -- which the code's structure does not carry.
+Proposing it would accuse every payable function called twice, which is the one
+failure this repository must not have. The sound half of that class -- a credit
+with nothing arriving -- is already `funding`, which needs no such semantics.
+
+A family that cannot be stated soundly is named here rather than shipped as a
+noisy approximation.
+
 ## The two families the catalogue cannot express
 
 A state relation is not enough for every class in the wild. Two shapes needed a

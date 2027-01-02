@@ -119,9 +119,13 @@ class AnvilFork:
     def start(self) -> None:
         if not self.anvil_bin:
             raise RuntimeError("anvil is not installed (Foundry); the fork cannot start")
-        cmd = [self.anvil_bin, "--fork-url", self.rpc_url, "--port", str(self.port), "--silent"]
-        if self.block:
-            cmd += ["--fork-block-number", str(self.block)]
+        cmd = [self.anvil_bin, "--port", str(self.port), "--silent"]
+        if self.rpc_url:
+            # No upstream means a plain local node, which is what a bundle
+            # simulation against a contract deployed here needs.
+            cmd += ["--fork-url", self.rpc_url]
+            if self.block:
+                cmd += ["--fork-block-number", str(self.block)]
         # anvil's stderr is the only thing that explains a refused fork (a
         # provider that will not serve archive state, a bad block, a port in
         # use), so it is kept and reported instead of discarded.

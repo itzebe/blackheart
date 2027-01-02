@@ -214,6 +214,7 @@ from .collateral_targets import (
     VoteZeroWeight,
 )
 from .accounting_targets import GuardedLedgerDesync, LedgerDesync
+from .credit_loop_targets import CreditLoop, GuardedCreditLoop
 from .compose_targets import (
     DelegateStorageOverwrite,
     GuardedDelegateStorageOverwrite,
@@ -599,6 +600,8 @@ TARGET_SPECS: list[TargetSpec] = [
                GuardedLosingSidePayout, guarded=True),
     TargetSpec("ledger-desync", "ledger-desync", LedgerDesync),
     TargetSpec("ledger-desync-guarded", "ledger-desync", GuardedLedgerDesync, guarded=True),
+    TargetSpec("credit-loop", "credit-loop", CreditLoop),
+    TargetSpec("credit-loop-guarded", "credit-loop", GuardedCreditLoop, guarded=True),
     TargetSpec("cross-chain-replay", "cross-chain", CrossDomainBridge),
     TargetSpec("cross-chain-guarded", "cross-chain", GuardedCrossDomainBridge, guarded=True),
     TargetSpec("cross-chain-signature-replay", "cross-chain", CrossChainSignatureReplay),
@@ -1251,6 +1254,12 @@ DIFFERENTIAL_PAIRS.extend([
      "withdrawals collapse the recorded total while the uncapped utilisation rate "
      "explodes, so the inflated claim is accepted as collateral (EVAA Main Pool, "
      "December 2026)"),
+    ("credit-loop", "credit-loop-guarded",
+     "the deposit-recognition path credits an inbound event the protocol itself "
+     "emits, so the protocol's own payout manufactures the deposit that justifies "
+     "the next payout and its balance is drained without any money moving -- the "
+     "same transfer re-credited, or a credit attributed to an account that never "
+     "funded it, reach the same loop (Relay, January 2027)"),
     ("valuation-inconsistency", "valuation-inconsistency-guarded",
      "the pool credits a claim at the valuation it books the asset and pays it out "
      "at a different one, so a round trip returns more of the asset than it brought "

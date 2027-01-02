@@ -509,6 +509,22 @@ INCIDENTS: tuple[Incident, ...] = (
         "deployment's exit-code failure path, its sub-account fan-out and the "
         "~390-round collapse are replayed as a bounded model, not the exact chain",
     ),
+    # -- 2027 ---------------------------------------------------------------- #
+    Incident(
+        "relay-2027-credit-loop", "Relay", 2027,
+        "accounting-manipulation", "historical",
+        "the attacker made the protocol send value to itself and the "
+        "deposit-recognition path counted every round trip as a fresh deposit, so "
+        "the protocol's own solvers paid each one out: no money moved, ~40 round "
+        "trips, ~1,253 ETH paid against deposits nothing backed, and the "
+        "protocol's own float drained across every chain it ran",
+        "credit-loop", "credit-loop-guarded", "self-funded-credit-loop",
+        "sol-self-balance-credit",
+        "the recognition path is an off-chain indexer/solver, so this replays the "
+        "accounting shape it trusted, not its code; the cross-chain fan-out and "
+        "the per-chain solver inventory are bounded model parameters, not the "
+        "exact deployment",
+    ),
     Incident(
         "drift-2026-fabricated-collateral",
         "Drift Protocol (fabricated collateral)", 2026, "unbacked-debt",

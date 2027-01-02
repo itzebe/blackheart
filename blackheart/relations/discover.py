@@ -27,7 +27,7 @@ from ..invariants.engine import Target
 #: Relation kinds, in generation priority order. Each is one family of property
 #: an author relies on without writing it down.
 KINDS = ("conservation", "supply", "ordering", "monotone", "invariance",
-         "nonneg", "liveness")
+         "nonneg", "liveness", "funding", "coverage")
 
 #: The modelled objective category a relation kind is an *instance* of. The map
 #: is information for the operator: it says which class ledger the candidate
@@ -40,6 +40,10 @@ CATALOGUE = {
     "nonneg": "accounting-manipulation",
     "liveness": "denial-of-service",
     "supply": "accounting-manipulation",
+    #: Structural families: derived from the code's own accounting shape, so the
+    #: oracle is the shape itself and no twin or incident is required.
+    "funding": "accounting-manipulation",
+    "coverage": "accounting-manipulation",
 }
 
 #: The actor the whole engine reasons about. A field no probe by this actor can
@@ -69,12 +73,19 @@ class Relation:
     parts: tuple[Any, ...] = ()
     #: ``invariance`` only: the actor that must not be able to move ``fields``.
     actor: str = ""
+    #: True for a **structural** family: the property is derived from the code's
+    #: own accounting shape (a credit ledger and the cash that funds it), not
+    #: from observed behaviour, so it carries its own oracle. This is the same
+    #: epistemic pattern as the source model's ``outflow`` rule: the claim comes
+    #: from what the code *is*, and the search falsifies it.
+    structural: bool = False
 
     def to_dict(self) -> dict:
         return {"rel_id": self.rel_id, "kind": self.kind,
                 "fields": list(self.fields), "title": self.title,
                 "sign": self.sign, "actor": self.actor,
                 "parts": [list(group) for group in self.parts],
+                "structural": self.structural,
                 "catalogue": CATALOGUE.get(self.kind, "")}
 
 
@@ -298,6 +309,26 @@ def _holds(rel: Relation, before: dict, after: dict, step_actor: str = "") -> bo
         return (sum(after.get(k, 0) for k in ledger) - sum(before.get(k, 0) for k in ledger)
                 == sum(after.get(k, 0) for k in totals)
                 - sum(before.get(k, 0) for k in totals))
+    if rel.kind == "funding":
+        # A credit ledger may only grow by value that actually arrived in the same
+        # step. Nothing arrived (no cash movement at all) means the credit was
+        # manufactured, which is the class no declared invariant has to name.
+        if len(rel.parts) != 2:
+            return True
+        ledger, cash = rel.parts
+        grew = sum(after.get(k, 0) for k in ledger) - sum(before.get(k, 0) for k in ledger)
+        arrived = sum(after.get(k, 0) for k in cash) - sum(before.get(k, 0) for k in cash)
+        return grew <= 0 or arrived > 0
+    if rel.kind == "coverage":
+        # A claim ledger may never exceed the cash that backs it. Only proposed
+        # when a probe proved the ledger and the cash are the same unit (a credit
+        # and a debit that each moved both by the same amount), so a vault whose
+        # shares are not denominated in its assets is never accused.
+        if len(rel.parts) != 2:
+            return True
+        ledger, cash = rel.parts
+        return (sum(after.get(k, 0) for k in ledger)
+                <= sum(after.get(k, 0) for k in cash))
     if rel.kind == "ordering":
         a, b = rel.fields
         return after.get(a, 0) <= after.get(b, 0)
@@ -574,6 +605,71 @@ def generate_relations(target: Target, *, cap: int = 24) -> tuple[list[Relation]
     for op in target.ops():
         add(Relation(f"liveness:{op.name}", "liveness", (op.name,),
                      f"`{op.name}` stays available once it was available"))
+
+    # funding (structural): a credit ledger may only grow by value that actually
+    # arrived. The oracle is the code's own accounting shape -- a ledger some
+    # operation credits, beside the cash that is meant to fund it -- so this
+    # family needs no twin, no peer and no incident. It is the same pattern the
+    # source model's ``outflow`` rule uses: the claim comes from what the code
+    # is, and the search falsifies it. Narrow on purpose: only a step that grew
+    # the ledger while *nothing at all* arrived is a violation, so a correct
+    # contract that mints shares against assets (shares != assets) is never
+    # accused.
+    cash_leaves = {leaf for leaf in by_leaf
+                   if leaf.endswith("__balance__") or leaf == "__balance__"}
+    for leaf, keys in by_leaf.items():
+        if leaf in cash_leaves or not keys:
+            continue
+        # A per-actor cash ledger is cash, not credit: paying a claimant grows it
+        # while the contract's balance falls, which is what a payout *is*. Reading
+        # it as an unfunded credit accused a correct vault on its own withdraw.
+        if "__ether__" in leaf or "__balance__" in leaf:
+            continue
+        # A ledger is a per-key family (mapping entries), not a bare scalar.
+        if all(split.get(k, (k, None))[1] is None for k in keys):
+            continue
+        for cash_leaf in sorted(cash_leaves):
+            cash_keys = tuple(by_leaf[cash_leaf])
+            # Only propose when some probe actually grew the ledger: a ledger
+            # nothing credits has no funding question to ask.
+            if not any(sum(after.get(k, 0) for k in keys)
+                       - sum(before.get(k, 0) for k in keys) > 0
+                       for before, after, _a in probe_log):
+                continue
+            add(Relation(f"funding:{leaf}", "funding",
+                         tuple(keys) + cash_keys,
+                         f"`{leaf}` grows only when the cash that funds it arrives",
+                         parts=(tuple(keys), cash_keys), structural=True))
+
+    # coverage (structural): a claim ledger may never exceed the cash backing it.
+    # Proposed only when a probe *proved the unit*: one step credited the ledger
+    # and moved the cash by the same amount, and another debited both by the same
+    # amount. That is what separates a cash-denominated claim ledger (deposits)
+    # from a ledger in a different unit (shares against assets), and it is the
+    # difference between a sound family and one that accuses every vault.
+    for leaf, keys in by_leaf.items():
+        if leaf in cash_leaves or not keys:
+            continue
+        if "__ether__" in leaf or "__balance__" in leaf:
+            continue
+        if all(split.get(k, (k, None))[1] is None for k in keys):
+            continue
+        for cash_leaf in sorted(cash_leaves):
+            cash_keys = tuple(by_leaf[cash_leaf])
+            credited = debited = False
+            for before, after, _a in probe_log:
+                d_ledger = (sum(after.get(k, 0) for k in keys)
+                            - sum(before.get(k, 0) for k in keys))
+                d_cash = (sum(after.get(k, 0) for k in cash_keys)
+                          - sum(before.get(k, 0) for k in cash_keys))
+                if d_ledger and d_ledger == d_cash:
+                    credited = credited or d_ledger > 0
+                    debited = debited or d_ledger < 0
+            if credited and debited:
+                add(Relation(f"coverage:{leaf}", "coverage",
+                             tuple(keys) + cash_keys,
+                             f"`{leaf}` never exceeds the cash backing it",
+                             parts=(tuple(keys), cash_keys), structural=True))
 
     note = ""
     if len(relations) > cap:

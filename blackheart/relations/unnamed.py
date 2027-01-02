@@ -404,6 +404,15 @@ def investigate(*, path: str = "", contract: str = "", target: Any = None,
         if verdict.declared_covered:
             status = "NAMED"
             detail = "the target's own invariant set already fails on this state"
+        elif getattr(verdict.relation, "structural", False):
+            # A structural family carries its own oracle: the property is read
+            # from the code's own accounting shape (a ledger some operation
+            # credits, beside the cash that funds it), not from observed
+            # behaviour, so no twin, peer or incident is required to state it.
+            status = "UNNAMED"
+            detail = ("no declared invariant expresses this relation; it is "
+                      "derived from the code's own accounting shape, and the "
+                      "search broke it")
         elif oracle:
             status = "UNNAMED"
             detail = ("no declared invariant expresses this relation, and an "
