@@ -16269,7 +16269,9 @@ def cmd_aihunt(args: argparse.Namespace) -> int:
         return 2
     try:
         result = run_plan(plan, sessions, record, timeout=args.timeout,
-                          allow_private=args.allow_private)
+                          allow_private=args.allow_private,
+                          credit_timeout=args.credit_timeout,
+                          credit_poll=args.credit_poll)
     except Exception as exc:  # noqa: BLE001 - a refused gate is a verdict, not a crash
         print(f"aihunt: blocked: {exc}", file=sys.stderr)
         return 2
@@ -18017,6 +18019,11 @@ def build_parser() -> argparse.ArgumentParser:
     ad.add_argument("--allow-private", action="store_true",
                     help="allow a loopback/private destination (a local fixture, never a live target)")
     ad.add_argument("--timeout", type=float, default=15.0)
+    ad.add_argument("--credit-timeout", type=float, default=10.0,
+                    help="seconds to poll the attacker's own view before calling the "
+                         "plant lost (a landed write can be listed a moment later)")
+    ad.add_argument("--credit-poll", type=float, default=1.0,
+                    help="seconds between credit polls")
     ad.add_argument("--out", default="", help="write the result JSON here")
     ad.add_argument("--json", action="store_true")
     ad.set_defaults(func=cmd_aihunt)

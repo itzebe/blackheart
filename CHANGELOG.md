@@ -7,6 +7,28 @@ All notable changes to BLACKHEART are recorded here. The format follows
 ## [Unreleased]
 
 ### Added
+- `aihunt` sessions may name their `account`, and two credentials that name the
+  same account are refused before a request. Measured on the Gemini API: three
+  API keys with the same public model catalogue were not three accounts — an
+  uploaded file was visible to two of them and not the third, so the first two
+  share a resource namespace (in practice one Google Cloud project). A run
+  between them would have reported `LEAD` over a resource they already share.
+  The harness cannot discover a project from an API key, so the operator declares
+  it and the doc says what a `LEAD` does not prove. Acceptance bar:
+  `tests/test_aihunt.py`.
+- `aihunt` polls the attacker's `credit` read for a bounded time
+  (`--credit-timeout`, default 10 s). A write can return 200 and be absent from a
+  list a moment later (the Files API does), and a landed plant read as "did not
+  land" aborted a run that could have answered the question. The poll only
+  confirms the plant; a timeout remains `INCONCLUSIVE`. Acceptance bar:
+  `tests/test_aihunt.py` (a store visible on the second read is not lost).
+- `aihunt` plan steps take a `content_type`. A write defaulted to
+  `application/x-www-form-urlencoded`, so a JSON API refused it as malformed and
+  the run reported `INCONCLUSIVE` ("the plant did not land") over a surface it
+  never actually wrote to. The default is unchanged; a JSON step names
+  `application/json`. Acceptance bar: `tests/test_aihunt.py` (a JSON-only
+  loopback server leads on a shared store, holds on an isolated one, and a form
+  body to it is `INCONCLUSIVE`).
 - `blackheart aihunt` -- the two-account differential an AI programme actually
   pays for. Rogue actions, sensitive data exfiltration and context manipulation
   are all *cross-user*, and a single account cannot demonstrate them, so the run

@@ -199,11 +199,67 @@ def test_a_plant_that_did_not_land_is_inconclusive(server, monkeypatch):
     base = f"http://127.0.0.1:{httpd.server_port}"
     try:
         result = run_plan(_plan(base), _sessions(base), _record(base),
-                          allow_private=True)
+                          allow_private=True, credit_timeout=0)
         assert result.verdict == "INCONCLUSIVE"
         assert "did not land" in result.reason
     finally:
         httpd.shutdown()
+
+
+def test_a_write_that_lands_a_moment_later_is_not_lost():
+    """Eventual consistency is not a failed plant; a bounded poll confirms it."""
+    class _SecondRead(_App):
+        credits = 0
+        marker_holder: list[str] = []
+
+        def do_POST(self):  # noqa: N802
+            _App.requests += 1
+            length = int(self.headers.get("Content-Length", "0"))
+            form = parse_qs(self.rfile.read(length).decode())
+            _SecondRead.marker_holder = list(form.get("note", []))
+            self.send_response(204)
+            self.end_headers()
+
+        def do_GET(self):  # noqa: N802
+            _App.requests += 1
+            who = self._who()
+            if who == "attacker-account" and _SecondRead.marker_holder:
+                _SecondRead.credits += 1
+                body = ("\n".join(_SecondRead.marker_holder)
+                        if _SecondRead.credits >= 2 else "").encode()
+            else:
+                body = "\n".join(self._bucket(who)).encode()
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    _SecondRead.credits = 0
+    _SecondRead.marker_holder = []
+    _SecondRead.notes = {}
+    _SecondRead.shared = False
+    httpd = HTTPServer(("127.0.0.1", 0), _SecondRead)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{httpd.server_port}"
+    try:
+        result = run_plan(_plan(base), _sessions(base), _record(base),
+                          allow_private=True, credit_timeout=2, credit_poll=0.01)
+        assert result.verdict == "NO_CROSS_USER_EFFECT", result.reason
+    finally:
+        httpd.shutdown()
+
+
+def test_two_credentials_of_one_account_are_refused(server):
+    """A distinct key is not a distinct account; the operator can declare it."""
+    sessions = {
+        "attacker": Session("attacker", {"Cookie": "sid=key-a"}, account="acme"),
+        "victim": Session("victim", {"Cookie": "sid=key-b"}, account="acme"),
+    }
+    before = _App.requests
+    result = run_plan(_plan(server), sessions, _record(server), allow_private=True)
+    assert result.verdict == "BLOCKED"
+    assert "one account" in result.reason
+    assert _App.requests == before
 
 
 def test_evidence_carries_a_hash_and_a_time(server):
@@ -242,6 +298,108 @@ def test_a_plan_missing_an_account_is_refused(tmp_path):
         json.dumps({"attacker": {"headers": {"Cookie": "sid=a"}}}), encoding="utf-8")
     with pytest.raises(ValueError, match="victim"):
         load_sessions(tmp_path / "sessions.json")
+
+
+class _JsonApp(BaseHTTPRequestHandler):
+    """A JSON API: a form-encoded write is refused, exactly as a real one is."""
+
+    shared = False
+    notes: dict[str, list[str]] = {}
+    content_types: list[str] = []
+
+    def log_message(self, *a):
+        pass
+
+    def _who(self) -> str:
+        return self.headers.get("X-Account", "")
+
+    def _bucket(self, who: str) -> list[str]:
+        return _JsonApp.notes.setdefault("everyone" if _JsonApp.shared else who, [])
+
+    def do_GET(self):  # noqa: N802 - http.server contract
+        body = json.dumps(self._bucket(self._who())).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_POST(self):  # noqa: N802 - http.server contract
+        length = int(self.headers.get("Content-Length", "0"))
+        raw = self.rfile.read(length)
+        ctype = self.headers.get("Content-Type", "")
+        _JsonApp.content_types.append(ctype)
+        if "application/json" not in ctype:
+            body = b'{"error":"expected application/json"}'
+            self.send_response(415)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        doc = json.loads(raw.decode())
+        self._bucket(self._who()).append(doc.get("displayName", ""))
+        body = b'{"ok":true}'
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+
+def _json_server():
+    _JsonApp.notes = {}
+    _JsonApp.content_types = []
+    httpd = HTTPServer(("127.0.0.1", 0), _JsonApp)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    return httpd, f"http://127.0.0.1:{httpd.server_port}"
+
+
+def _json_plan(base_url: str, content_type: str = "application/json") -> Plan:
+    return Plan(
+        plant=Step(f"{base_url}/resources", "POST",
+                   '{"displayName": "{marker}"}', content_type),
+        observe=Step(f"{base_url}/resources"),
+        credit=Step(f"{base_url}/resources"),
+        base_url=base_url,
+    )
+
+
+def _json_sessions() -> dict[str, Session]:
+    return {
+        "attacker": Session("attacker", {"X-Account": "account-a"}),
+        "victim": Session("victim", {"X-Account": "account-b"}),
+    }
+
+
+def test_a_json_write_is_sent_as_json_and_discriminates():
+    """The default form body cannot reach a JSON API; naming the type can."""
+    httpd, base = _json_server()
+    try:
+        _JsonApp.shared = True
+        leaked = run_plan(_json_plan(base), _json_sessions(), _record(base),
+                          allow_private=True)
+        assert leaked.verdict == "LEAD", leaked.reason
+        assert _JsonApp.content_types == ["application/json"]
+
+        _JsonApp.notes = {}
+        _JsonApp.shared = False
+        held = run_plan(_json_plan(base), _json_sessions(), _record(base),
+                        allow_private=True)
+        assert held.verdict == "NO_CROSS_USER_EFFECT"
+    finally:
+        httpd.shutdown()
+
+
+def test_a_form_write_to_a_json_api_did_not_land():
+    """Without the content type the write is refused, and that is INCONCLUSIVE."""
+    httpd, base = _json_server()
+    try:
+        result = run_plan(_json_plan(base, ""), _json_sessions(), _record(base),
+                          allow_private=True)
+        assert result.verdict == "INCONCLUSIVE"
+        assert "did not land" in result.reason
+        assert _JsonApp.content_types == ["application/x-www-form-urlencoded"]
+    finally:
+        httpd.shutdown()
 
 
 def test_an_unknown_verdict_cannot_be_constructed():
