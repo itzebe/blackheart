@@ -83,8 +83,16 @@ class ClaimAudit:
         counts: dict[str, int] = {}
         for verdict in self.verdicts:
             counts[verdict.verdict] = counts.get(verdict.verdict, 0) + 1
+        unclassified = [v for v in self.verdicts
+                        if v.claim.kind == "UNCLASSIFIED"]
         return {"claims": len(self.claims), "verdicts": counts,
-                "broken": len(self.broken)}
+                "broken": len(self.broken),
+                # The mining gap, counted rather than footnoted: a claim-shaped
+                # sentence the vocabulary does not recognise is work on the miner,
+                # and a number nobody prints is a limit nobody fixes.
+                "unclassified": len(unclassified),
+                "unclassified_examples": [v.claim.text[:100]
+                                          for v in unclassified[:3]]}
 
     def to_dict(self) -> dict:
         return {"root": self.root, "stack": list(self.stack),
@@ -492,7 +500,26 @@ def _consults_caller(target: Any, op_name: str) -> bool:
     return False
 
 
-def _unguarded_value_movers(models: dict[str, Any]) -> list[str]:
+#: An authority model this instrument does not read: a signature, a merkle proof,
+#: a permit. A caller check is not the only way to authorise a payout, so its
+#: absence is not a violation when one of these is present.
+_UNREAD_AUTHORITY = re.compile(
+    r"ecrecover|ECDSA\.recover|ECDSA\.tryRecover|_verifySignature|isValidSignature|"
+    r"SignatureChecker|\bmerkle|MerkleProof|verifyProof|recoverSigner|permit\(", re.I)
+
+
+def _unread_authority(target: Any) -> str:
+    """The authorisation model this contract uses that `custody` cannot read."""
+    for function in getattr(getattr(target, "contract", None), "functions", ()) or ():
+        match = _UNREAD_AUTHORITY.search(getattr(function, "body", "") or "")
+        if match:
+            return match.group(0)
+    return ""
+
+
+def _unguarded_value_movers(models: dict[str, Any]
+                            ) -> tuple[list[str], list[str]]:
+    """(payouts with no guard, contracts whose authority model is not read)."""
     """Operations that move the contract's value with no guard the model can read.
 
     This is the executable form of "only the owner can move funds". A payout that
@@ -501,7 +528,18 @@ def _unguarded_value_movers(models: dict[str, Any]) -> list[str]:
     a guard. A payout that consults nothing about its caller pays anyone.
     """
     findings: list[str] = []
+    declined: list[str] = []
     for contract, (target, _report) in models.items():
+        unread = _unread_authority(target)
+        if unread:
+            # A payout guarded by a signature, a merkle proof or a permit is not
+            # unguarded: it is guarded by an authority model this instrument does
+            # not read. Reporting it as a violation would be a false accusation,
+            # so the contract is named and the instrument declines.
+            declined.append(
+                f"{contract} authorises through `{unread}`, an authority model "
+                f"`custody` does not read, so its payouts were not judged")
+            continue
         guarded: dict[str, bool] = {}
         try:
             for model in target.op_models():
@@ -520,7 +558,7 @@ def _unguarded_value_movers(models: dict[str, Any]) -> list[str]:
                         f"{contract}.{op.name} moves {-delta} of the contract's value "
                         f"with no guard, as {actor}")
                     break
-    return findings
+    return findings, declined
 
 
 def _field(record: Any, *names: str) -> str:
@@ -984,9 +1022,18 @@ def audit(root: str | Path, *, docs: Iterable[str | Path] = (), depth: int = 2,
         for instrument in ordered:
             used.append(instrument.name)
             if instrument.name == "custody":
-                executed = True
                 if custody is None:
-                    custody = _unguarded_value_movers(models)
+                    custody, declined = _unguarded_value_movers(models)
+                    # A payout the instrument *declines* to judge is a bound on the
+                    # instrument, never evidence of a break and never a lead: it
+                    # decided nothing, and its own words say so.
+                    bound_parts.extend(declined)
+                # An instrument that declined did not run. A hold over a contract
+                # whose authority model nobody read is the false clean this whole
+                # layer exists to refuse, so the decline is scoped to the claim's
+                # own contract and the claim is left without a verdict.
+                owner = _model_for(claim, models)
+                executed = executed or not any(owner in item for item in declined)
                 evidence.extend(custody)
             elif instrument.name.startswith("model:"):
                 families = instrument.name.split(":", 1)[1].split(",")
@@ -1108,6 +1155,12 @@ def render(audit_result: ClaimAudit) -> str:
         "  " + ", ".join(f"{k}: {v}" for k, v in sorted(summary["verdicts"].items()))
         or "  no claims found",
     ]
+    if summary.get("unclassified"):
+        lines.append(
+            f"  mining gap: {summary['unclassified']} claim-shaped sentence(s) the "
+            f"vocabulary does not classify, so no instrument could look at them "
+            f"(e.g. {summary['unclassified_examples'][0]!r}) -- a miner backlog, "
+            f"not a result")
     if not audit_result.claims:
         lines.append("")
         lines.append("no claim found: the tree states nothing about its own safety, "

@@ -339,15 +339,36 @@ invented state is exactly the difference this repository refuses to blur.
 
 ## Honest limits
 
-- The miner reads prose. A claim written in a way the vocabulary does not recognise
-  is not mined, and a claim split across a sentence boundary may be missed. The
-  vocabulary is small on purpose: a false claim is worse than a missed one.
-- `custody` reasons about *the caller check*, not about every possible authority
-  model. A contract that authorises through a signature or a merkle proof is
-  guarded in a way this instrument does not read, so a `BROKEN` verdict on it would
-  need the witness to be re-read before it is believed.
-- A claim no instrument expresses is `UNTESTABLE`. That is a lead for a human, not
-  a result, and it is never counted as safety.
+Each limit below is enforced somewhere and measured, so it is a boundary an
+operator can see rather than a sentence in a document.
+
+- **A vocabulary gap is counted, not footnoted.** A claim-shaped sentence the miner
+  cannot classify reaches no instrument, so it is reported as a *mining gap* —
+  `mining gap: N claim-shaped sentence(s) the vocabulary does not classify … (e.g.
+  …)` — and counted in the JSON summary (`unclassified`,
+  `unclassified_examples`). Measured on the live Ethos tree: **60** such sentences,
+  which is the miner backlog. What remains: the vocabulary is small on purpose (a
+  false claim is worse than a missed one), and a claim split across a sentence
+  boundary may still be missed.
+- **`custody` declines by name instead of guessing.** A payout authorised by a
+  signature, a merkle proof or a permit is *guarded* — just not by a caller check —
+  so a contract whose body carries one of those shapes (`ecrecover`,
+  `ECDSA.recover`, `isValidSignature`, `SignatureChecker`, `MerkleProof`,
+  `permit(`) is named and the instrument **does not judge its payouts**. The
+  decline is a bound on the verdict: never evidence of a break, never a lead, and a
+  claim whose own contract declined is `NO_LEAD`, never `HOLDS_IN_BOUND` — an
+  instrument that declined did not run. What remains: the shapes are a list, so a
+  bespoke authorisation scheme is not recognised; the model-level
+  `authorization:<slot>` family is the instrument that reads those, and it is
+  selected whenever the model derives one.
+- **A claim no instrument expresses is a lead for a human.** `UNTESTABLE` and
+  `NO_LEAD` are never counted as safety: `ClaimAudit.clean` is hard-coded `False`,
+  and the renderer states that a bounded negative is not a clean protocol.
+
+`tests/fixtures/signed_claim/` pins the first two: a `ecrecover`-guarded payout is
+not called unguarded, its claim is `NO_LEAD` with the reason naming the unread
+authority model, and a sentence the vocabulary cannot classify is counted and
+printed.
 
 ## Acceptance bar
 

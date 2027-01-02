@@ -497,3 +497,40 @@ def test_a_value_inside_a_mapping_with_no_entries_names_the_assumption():
     witnesses, executed, note = _monotone_witnesses(claim, models)
     assert witnesses == [] and executed is False
     assert "no entries for `markets`" in note and "inventing" in note
+
+
+def test_a_signature_guarded_payout_is_not_called_unguarded():
+    """A payout authorised by a signature is guarded, just not by a caller check.
+
+    The instrument does not read `ecrecover`, so its absence of a caller check is
+    not evidence of a violation -- and the decline is a note, never a finding.
+    """
+    from blackheart.claims.falsify import _models, _unguarded_value_movers
+
+    models, _stack, _notes = _models(FIXTURES.parent / "signed_claim")
+    findings, declined = _unguarded_value_movers(models)
+    assert findings == [], findings
+    assert any("ecrecover" in item for item in declined), declined
+
+
+def test_a_contract_whose_authority_model_was_not_read_is_not_reported_as_holding():
+    """An instrument that declined did not run: no hold, no break, no silence."""
+    from blackheart.claims.falsify import audit
+
+    result = audit(FIXTURES.parent / "signed_claim")
+    by_file = {v.claim.file.rsplit("/", 1)[-1]: v for v in result.verdicts}
+    signed = by_file["SignedPayout.sol"]
+    assert signed.verdict == "NO_LEAD", signed
+    assert signed.verdict != "HOLDS_IN_BOUND"
+    assert "ecrecover" in signed.reason and "not judged" in signed.reason
+
+
+def test_the_mining_gap_is_counted_and_printed():
+    """A sentence the vocabulary cannot classify is a backlog, and it is counted."""
+    from blackheart.claims.falsify import audit, render
+
+    result = audit(FIXTURES.parent / "signed_claim")
+    summary = result.summary()
+    assert summary["unclassified"] >= 1, summary
+    assert summary["unclassified_examples"]
+    assert "mining gap" in render(result)
