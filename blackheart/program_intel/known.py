@@ -169,13 +169,24 @@ _ENTRY_METADATA = frozenset({
 #: every audit corpus came back empty. Only an *audit* document is read this
 #: way: in a policy, "Findings" is not a register of known issues.
 _AUDIT_HEADING = re.compile(
-    r"^\s*(?:\d{1,2}\s*[|.]?\s+|\d{1,2}\s*\|\s*)?"
+    # The section number a vendor prints before the heading ("03 Findings",
+    # "03 | Vulnerabilities", "03 — Findings"). The separator is an em or en
+    # dash as often as a pipe, and requiring a pipe lost the whole OtterSec
+    # register.
+    r"^\s*(?:\d{1,2}\s*(?:[|.]|[\u2013\u2014-])?\s*)?"
     r"(?P<title>(?:(?:detailed|general|main|security|audit)\s+)?"
-    r"(?:(?:findings|vulnerabilities)(?:\s+summary)?"
-    r"|issues\s+(?:discovered|found)))"
+    # "Findings in Detail" (Sec3) qualifies after the noun, not before it.
+    r"(?:(?:findings|vulnerabilities)(?:\s+summary)?(?:\s+in\s+detail)?"
+    r"|issues\s+(?:discovered|found)"
+    # A three-column "Issue | Impact | Status" table is a register too.
+    r"|issues?\s+impact\s+status))"
     # An audit summary qualifies the heading ("Findings and their status"); the
     # line still names a register and the qualification is not a rejection cue.
-    r"(?:\s+(?:and|&)\s+(?:their|its)\s+status)?\s*$",
+    r"(?:\s+(?:and|&)\s+(?:their|its)\s+status)?"
+    # A table-of-contents entry glues its page number to the heading
+    # ("Findings 5"); it is still the register's name.
+    r"(?:\s+\d{1,3})?"
+    r"\s*$",
     re.I,
 )
 #: A heading that names a taxonomy, an appendix or a process is not a list of
@@ -197,7 +208,59 @@ _AUDIT_SECTION_HEADING = re.compile(r"^\s*[A-Z]\.\s+\S")
 #: A numbered heading inside an audit's findings section starts one entry
 #: ("4. Functions invariant and invalidate_prior_transactions called in wrong
 #: order"). Trail of Bits numbers its findings and prints the id in the body.
-_AUDIT_ENTRY_HEADING = re.compile(r"^\s*\d{1,2}\.\s+(?P<title>[A-Z][^\n]{4,140})$")
+_AUDIT_ENTRY_HEADING = re.compile(r"^\s*\d{1,2}(?:\.\d{1,2})*\.?\s+(?P<title>[A-Z][^\n]{4,140})$")
+#: Sec3 brackets the audit id ("[M-01] Title") and prints the severity and the
+#: status inline, after the title. The bracketed id is itself the identity, so
+#: no severity line is required: the "Findings in Detail" section prints none.
+_AUDIT_BRACKET_ENTRY = re.compile(
+    r"^\s*\[(?P<id>[CHMLI]-\d+)\]\s*(?P<title>[^\n]{3,160})$")
+#: OtterSec prints the id alone on its line and the severity directly under it.
+_AUDIT_ID_LINE = re.compile(r"^\s*(?P<id>[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)*-\d+)\s*$")
+#: A line that opens with a severity word is the evidence that the line above it
+#: is a finding rather than an exploit-scenario step.
+_AUDIT_SEVERITY_WORD = re.compile(
+    r"^(?:critical|high|medium|low|info(?:rmational)?)\b", re.I)
+#: The severity and status a summary table prints at the end of the title line.
+_AUDIT_INLINE_TAIL = re.compile(
+    r"\s+(?:critical|high|medium|low|info(?:rmational)?)"
+    r"\s+(?:resolved|acknowledged|fixed|mitigated|unresolved|open)\s*$", re.I)
+#: The severity half of that tail. It is dropped from the title because every
+#: Medium finding would otherwise share the token "medium"; the *status* is kept
+#: because the corpus reports it and the matcher already ignores state words.
+_AUDIT_INLINE_SEVERITY = re.compile(
+    r"(?:^|\s)(?:critical|high|medium|low|info(?:rmational)?)"
+    r"(?=\s+(?:resolved|acknowledged|fixed|mitigated|unresolved|open)\s*$)", re.I)
+#: A PDF leaves the severity and status cells glued and doubled
+#: ("CRITICALCRITICAL RESOLVEDRESOLVED"). That is metadata, not wording, but it
+#: carries the entry's status, so it is normalised rather than discarded.
+_AUDIT_SEVERITY_LINE = re.compile(
+    r"^(?:(?:critical|high|medium|low|info(?:rmational)?)\s*)+"
+    r"(?:(?:resolved|acknowledged|fixed|mitigated|unresolved|open)\s*)+$", re.I)
+#: The doubling itself: one token printed twice by the text reduction.
+_DOUBLED_CELL_WORD = re.compile(
+    r"\b(critical|high|medium|low|informational|info|resolved|acknowledged|fixed"
+    r"|mitigated|unresolved|open)\1\b", re.I)
+
+
+def _undouble(text: str) -> str:
+    """Collapse a cell the PDF reduction printed twice ("HIGHHIGH")."""
+    return _DOUBLED_CELL_WORD.sub(lambda match: match.group(1), text)
+
+
+#: A table-of-contents line prints the id, a title and the page number
+#: ("OS-EXF-ADV-00 | Lack of SY Program Verification 8"). It names the same
+#: finding the body prints in full, so reading it as well duplicated every
+#: entry and glued the page number into the wording.
+_AUDIT_TOC_ROW = re.compile(rf"^\s*{_ENTRY_ID}\s*[|:]\s*\S.*\s+\d{{1,3}}\s*$")
+#: The page furniture a reduction repeats in the middle of a register: a
+#: copyright line and a "5 / 38" folio.
+_AUDIT_PAGE_NOISE = re.compile(
+    r"\s*\u00a9\s*\d{4}.*$"          # "© 2026 Otter Audits LLC. All Rights ..."
+    r"|\s*\d{1,3}\s*/\s*\d{1,3}\s*$"  # "5 / 38"
+)
+
+
+
 #: An audit that numbers each finding in several parts ("2.1.1 Potential DoS in
 #: function batch_withdraw()"). The single-part form above does not match it, and
 #: BlockSec writes every report this way.
@@ -747,6 +810,13 @@ def extract_known_issues(
     def flush_entry() -> None:
         nonlocal entry_ref, entry_open, entry_parts
         if entry_open:
+            # A PDF reduction doubles a table cell and repeats its page
+            # furniture inside the register; both are artefacts of the
+            # conversion, not the program's wording.
+            entry_parts[:] = [
+                _AUDIT_PAGE_NOISE.sub("", _undouble(part)).strip()
+                for part in entry_parts
+            ]
             body = " ".join(part for part in entry_parts if part).strip()
             # A register's cells are inline elements, so the reduction glues the
             # title to its description and the description to the status cells
@@ -829,18 +899,37 @@ def extract_known_issues(
     lines = text.splitlines()
 
     def audit_entry_title(index: int) -> str:
-        """The title of the numbered finding heading at ``index``, else ``""``.
+        """The title of the finding heading at ``index``, else ``""``.
 
         A finding heading is followed by the severity line an audit prints under
         every title. An exploit scenario is numbered the same way, but its steps
-        are followed by another step.
+        are followed by another step. Three further shapes are read because a
+        real corpus of 24 reports used them and produced nothing: a subsection
+        number ("4.1 Title", OffsideLabs), a bracketed audit id ("[M-01] Title",
+        Sec3) and a bare id with the severity under it (OtterSec).
         """
-        match = _AUDIT_ENTRY_HEADING.match(lines[index].strip())
-        if match is None:
-            return ""
-        following = next((line.strip() for line in lines[index + 1:index + 4]
-                          if line.strip()), "")
-        return match.group("title").strip() if following.lower().startswith("severity") else ""
+        line = lines[index].strip()
+
+        def severity_follows() -> bool:
+            following = next((text.strip() for text in lines[index + 1:index + 4]
+                              if text.strip()), "")
+            return (following.lower().startswith("severity")
+                    or _AUDIT_SEVERITY_WORD.match(following) is not None)
+
+        match = _AUDIT_ENTRY_HEADING.match(line)
+        if match is not None:
+            return match.group("title").strip() if severity_follows() else ""
+        bracket = _AUDIT_BRACKET_ENTRY.match(line)
+        if bracket is not None:
+            title = bracket.group("title")
+            if _AUDIT_INLINE_TAIL.search(title):
+                title = _AUDIT_INLINE_SEVERITY.sub(" ", title)
+            title = _undouble(title.strip())
+            return f"[{bracket.group('id')}]: {title}"
+        bare = _AUDIT_ID_LINE.match(line)
+        if bare is not None and severity_follows():
+            return bare.group("id")
+        return ""
 
     for index, raw in enumerate(lines):
         heading = _HEADING.match(raw)
@@ -930,6 +1019,9 @@ def extract_known_issues(
         if not section_open:
             continue
 
+        if section_name == "audit" and _AUDIT_TOC_ROW.match(stripped):
+            continue
+
         if section_name == "audit":
             cells = _table_cells(stripped)
             if cells is not None:
@@ -1004,6 +1096,10 @@ def extract_known_issues(
                 continue
             if entry_open:
                 if chunk.lower().strip(" .:") in _ENTRY_METADATA:
+                    continue
+                if section_name == "audit" and _AUDIT_SEVERITY_LINE.match(chunk.strip()):
+                    cell = _AUDIT_INLINE_SEVERITY.sub(" ", _undouble(chunk.strip()))
+                    entry_parts.append(cell.strip())
                     continue
                 entry_parts.append(chunk)
                 continue

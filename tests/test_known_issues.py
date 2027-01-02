@@ -759,6 +759,129 @@ def test_a_findings_table_without_an_id_column_is_not_a_register():
     assert extract_known_issues(MINARA_TABLE_NO_ID, kind="audit") == []
 
 
+#: Exponent's own auditors, reduced exactly as the PDF reduction leaves them.
+#: Measured on the real corpus: 24 published reports produced 14 known issues,
+#: all from the one Certora report, because each vendor prints the register and
+#: the entry in a shape the extractor did not know. OffsideLabs numbers its
+#: findings as subsections ("4.1 Title") with the severity on the next line;
+#: OtterSec opens with a page-numbered or em-dashed heading ("Findings 5",
+#: "03 — Findings") and prints a bare id with the severity under it; Sec3 opens
+#: "Findings in Detail" or a three-column "Issue Impact Status" table and
+#: brackets its id ("[M-01] Title").
+OFFSIDE_AUDIT = """Exponent Core Audit
+
+Findings
+
+4.1 IncorrectPT/SYBalanceManagementinsell_yt/buy_ytInstructions
+Severity:Critical Status:Fixed
+The PT/SY balance is managed incorrectly.
+
+4.2 PotentialOverflowIssueintrade_pt::handlerSanityCheck
+Severity:High Status:Fixed
+The handler can overflow on a large trade.
+"""
+
+OTTERSEC_AUDIT = """Exponent Finance Audit
+
+Findings 5
+
+03 — Findings
+
+Overall, we reported 22 findings.
+
+04 — Vulnerabilities
+
+IDID SeveritySeverity StatusStatus DescriptionDescription
+OS-EXF-ADV-00
+CRITICALCRITICAL RESOLVEDRESOLVED
+CollectTreasuryInterest and CollectInterest do not verify that the
+sy_program provided matches the expected program in the vault.
+
+OS-EXF-ADV-01
+HIGHHIGH RESOLVEDRESOLVED
+SY balance fee accounting error in the vault.
+"""
+
+SEC3_DETAIL = """Sec3 Report
+
+Findings in Detail
+
+EXPONENT_CORE_SIMPLE
+[M-01] Emission rewards accrue incorrectly in emergency mode
+Identified in commit 2d6bbaf.
+WithdrawYt can still be executed in emergency mode.
+"""
+
+SEC3_SUMMARY = """Sec3 Report
+
+Result Overview
+
+Issue Impact Status
+EXPONENT_CORE_SIMPLE
+[M-01]Emissionrewardsaccrueincorrectlyinemergencymode Medium Resolved
+[L-01]Redundant RemoveVaultEmission action Low Acknowledged
+"""
+
+
+def test_a_subsection_numbered_finding_is_read():
+    """OffsideLabs numbers the register "4.1", and the severity line follows."""
+    issues = extract_known_issues(OFFSIDE_AUDIT, kind="audit")
+    assert [issue.text.split()[0] for issue in issues] == [
+        "IncorrectPT/SYBalanceManagementinsell_yt/buy_ytInstructions",
+        "PotentialOverflowIssueintrade_pt::handlerSanityCheck",
+    ]
+    assert issues[0].status == "fixed"
+
+
+def test_a_page_numbered_or_em_dashed_heading_opens_the_register():
+    """OtterSec prints "Findings 5", "03 — Findings" and a bare id per entry.
+
+    The heading had to *end* at "findings", so a page number or an em dash
+    defeated it, and the id line matches neither the numbered nor the
+    id-and-title shape.
+    """
+    issues = extract_known_issues(OTTERSEC_AUDIT, kind="audit")
+    # the id leads the text as "ID: description", as every register entry does
+    assert [issue.text.split()[0].rstrip(":") for issue in issues] == [
+        "OS-EXF-ADV-00",
+        "OS-EXF-ADV-01",
+    ]
+    # the cell-boundary restoration splits camel-case, so match the wording
+    assert "sy_program" in issues[0].text and "Collect" in issues[0].text
+    # the corpus normalises "Resolved" to its own vocabulary
+    assert issues[0].status == "fixed"
+
+
+def test_a_bracketed_audit_id_is_read_with_its_severity_inline():
+    """Sec3 brackets the id; the summary table prints the severity on the line."""
+    issues = extract_known_issues(SEC3_SUMMARY, kind="audit")
+    by_id = {issue.text.split(":")[0]: issue for issue in issues}
+    assert set(by_id) == {"[M-01]", "[L-01]"}
+    assert by_id["[M-01]"].status == "fixed"
+    assert by_id["[L-01]"].status == "acknowledged"
+    # The severity label is dropped (every Medium finding would share the token);
+    # the status is kept, because the corpus reports it.
+    assert "Medium" not in by_id["[M-01]"].text
+    assert "Resolved" in by_id["[M-01]"].text
+
+
+def test_a_bracketed_id_reads_from_a_findings_in_detail_heading():
+    issues = extract_known_issues(SEC3_DETAIL, kind="audit")
+    assert [issue.text.split(":")[0] for issue in issues] == ["[M-01]"]
+    assert "emergency mode" in issues[0].text
+
+
+def test_a_severity_line_is_not_folded_into_the_entry():
+    """The doubled severity cell a PDF leaves ("CRITICALCRITICAL RESOLVED") is
+    metadata, not wording: folding it in would put "criticalcritical" into the
+    match tokens of every entry and blur a real duplicate."""
+    issues = extract_known_issues(OTTERSEC_AUDIT, kind="audit")
+    assert all("CRITICALCRITICAL" not in issue.text for issue in issues)
+    # the severity label itself is not wording either; the status is.
+    assert all("CRITICAL" not in issue.text for issue in issues)
+    assert all("RESOLVED" in issue.text for issue in issues)
+
+
 def test_a_single_word_title_never_reads_as_known():
     """A one-word identity is not evidence of a duplicate.
 
