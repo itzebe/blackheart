@@ -99,6 +99,18 @@ class GroundingReport:
         return self.status == GROUNDED
 
     @property
+    def sound(self) -> bool:
+        """No claim is *false*: nothing ungrounded, nothing contradicted.
+
+        This is the rule the self-audit states for a document -- a citation of a
+        third-party tree, written ``external:<path>``, is counted and printed,
+        never failed -- and it is not ``ok``, which demands that every claim was
+        verified from an artifact here. A record being confirmed needs ``ok``;
+        a document that names what it could not read honestly needs this.
+        """
+        return not self.failures()
+
+    @property
     def exit_code(self) -> int:
         status = self.status
         if status == GROUNDED:

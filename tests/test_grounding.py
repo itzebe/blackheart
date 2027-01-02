@@ -460,10 +460,13 @@ def test_every_grouped_command_exists_in_the_parser():
 
 def test_the_repository_agent_docs_are_grounded(repo_root):
     """The docs an agent is told to trust must not cite what does not exist."""
+    # `sound`, not `ok`: a citation the author declared `external:<path>` is
+    # counted and printed, and failing on it would teach the operator to ignore
+    # the gate. A false path or a wrong line still fails.
     for name in ("README.md", "AGENTS.md", "docs/GROUNDING.md"):
         text = (repo_root / name).read_text(encoding="utf-8")
         report = audit_text(text, root=str(repo_root))
-        assert report.ok, (name, report.render())
+        assert report.sound, (name, report.render())
 
 
 def test_a_stated_but_unparseable_line_is_ungrounded_not_ignored(tree):
@@ -655,3 +658,17 @@ def test_the_instruction_surface_cites_only_what_exists(repo_root):
                                 f"{result.claim.path or result.claim.name} :: {result.detail}")
     assert not failures, "\n".join(failures)
     assert cited > 30, f"only {cited} of {len(documents)} documents cited anything"
+
+
+def test_a_declared_external_citation_is_counted_and_a_false_one_still_fails(tree):
+    """The docs gate must not confuse "could not check" with "is not there"."""
+    declared = audit_text("The claim is `external:src/Nowhere.sol:3` in that tree.\n",
+                          root=str(tree))
+    assert declared.sound, "an honest external citation is not a false claim"
+    assert declared.counts[UNVERIFIABLE] == 1, "and it is still counted"
+    assert not declared.ok, "it is not a full verification either"
+
+    invented = audit_text("The claim is `src/Nowhere.sol:3` in that tree.\n",
+                          root=str(tree))
+    assert not invented.sound, "a path that should exist and does not is a failure"
+    assert invented.counts[UNGROUNDED] == 1
