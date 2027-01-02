@@ -998,6 +998,12 @@ import closure).
   deps). Tests: `python3 -m pytest tests/ -m "not slow"` (pytest installed at
   `/home/openhands/.local/bin`; use `python3 -m pytest`). Real engine scans are
   marked `slow`; run them with `pytest tests/test_engines_live.py -m live`.
+  **The suite is ~94 minutes of CPU, so run it with `-n 4`** (pytest-xdist, a dev
+  extra): it is 27m42s of wall clock on a 4-vCPU host, green, because each worker
+  gets its own session-scoped temp trees (the durable stores, the cloud state and
+  the RPC cache are per process) and no test binds a fixed port. CI runs the same
+  command. A test that must not be sharded is the exception to state, not the
+  rule: name it and say why.
 - **Skills** live in `skills/` (Markdown + YAML frontmatter). **Agents** live in
   `agents/`. `blackheart provision` links both into `.openhands/{skills,agents}`
   for OpenHands discovery. The mindset skill is `skills/attacker-mindset/`; the

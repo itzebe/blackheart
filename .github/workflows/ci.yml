@@ -38,7 +38,14 @@ jobs:
       - name: Unit tests
         id: unit
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
-        run: python -m pytest tests/ -m "not slow" -q
+        # Four workers, one per vCPU: the suite is 94 minutes of CPU and was run
+        # on one core, so the wall clock was the whole cost of every change. Each
+        # worker gets its own session-scoped temp trees (the durable stores, the
+        # cloud state and the RPC cache are per process), and no test binds a
+        # fixed port, so the shards share nothing. Measured on a 4-vCPU host:
+        # 94m of CPU in 27m42s of wall clock, green. `--durations` stays so a new
+        # slow test is visible in the log rather than felt as a mystery.
+        run: python -m pytest tests/ -m "not slow" -q -n 4 --durations=15
       - name: Reviewer independence with every provider key stripped
         id: reviewer
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
