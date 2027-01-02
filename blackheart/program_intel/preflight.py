@@ -331,24 +331,44 @@ class PreflightReport:
         return "\n".join(lines) + "\n"
 
 
+def _document_kinds(kind: str | "Iterable[str]", count: int) -> list[str]:
+    """One kind per document.
+
+    A single kind labels every document, which is what almost every call wants. A
+    sequence pairs with the documents by position, because a program's policy and
+    its audit are read in one call and labelling the audit "policy" (or the policy
+    "audit") changes how each is parsed.
+    """
+    if isinstance(kind, str):
+        return [kind] * count
+    kinds = list(kind)
+    if len(kinds) != count:
+        raise ValueError(
+            f"{len(kinds)} kind(s) for {count} document(s): give one kind for every "
+            "document, or a single kind for all of them")
+    return kinds
+
+
 def preflight(
     program: str,
     sources: Iterable[str],
     *,
     root: str | Path = DEFAULT_ROOT,
     extra_issues: Iterable[str] = (),
-    kind: str = "policy",
+    kind: str | Iterable[str] = "policy",
     timeout: float = 25.0,
     save: bool = True,
 ) -> PreflightReport:
     """Read every document, build the corpus, persist it, and report honestly."""
     source_list = [s for s in sources if str(s).strip()]
+    document_kinds = _document_kinds(kind, len(source_list))
     corpus = KnownIssueCorpus(program=program, built_at=utcnow())
     documents: list[Document] = []
     gaps: list[str] = []
 
-    for source in source_list:
-        doc, text = _read(source, kind=kind, timeout=timeout)
+    for index, source in enumerate(source_list):
+        doc_kind = document_kinds[index]
+        doc, text = _read(source, kind=doc_kind, timeout=timeout)
         if not doc.ok:
             documents.append(doc)
             gaps.append(f"document unreadable: {source} ({doc.error})")
@@ -357,7 +377,7 @@ def preflight(
             text,
             source_url=source,
             source_sha256=doc.sha256,
-            kind=kind,
+            kind=doc_kind,
         )
         documents.append(
             Document(
