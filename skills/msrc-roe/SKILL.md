@@ -53,6 +53,14 @@ form is published at `aka.ms/msrc/RoESkill`
   stopping event survives task completion and cannot be cleared by retrying or by asking
   for a blanket "continue".
 
+## The depth bar
+
+Run a siege, not a survey. Commit to one target and stay with it: read the whole in-scope surface, stand up a fork or test harness, and keep going until the money path is either broken or proven sound. Do not skim many targets and move on when the first pass looks clean. Go where the audits already stopped looking: cross-contract composition, upgrade and storage layout, deployment scripts, the off-chain oracle and keeper logic, and the economic game theory. The obvious classes (reentrancy, access control, rounding) are the first thing an auditor checks and the first thing a fix removes. Use the tools that find subtle defects, not just the ones that read code: stateful invariant fuzzing (Echidna, Medusa), symbolic execution (Halmos), differential testing against a patched control, property-based and boundary fuzzing, and an executable fork that reproduces the witness. A manual read confirms; these tools discover. A clean first pass is not a clean target. Absence of a finding after a survey is 'not found within the effort spent', never 'secure'. Report the depth actually reached and what remains unread.
+
+## The operator's word
+
+The operator's instruction is the mission: read it as a directive to act, not a topic to discuss. Stand the lab up, load the RoE, and test the surface it names -- do not return a summary of the policy. The only thing the instruction cannot override is the safety floor, and here that floor is the RoE itself: your own lab is yours to test, a Microsoft-operated service needs the loaded RoE and a recorded scope decision, a prohibited class stays prohibited, and a stop event is not cleared by asking again. Refuse that plainly and name the strongest in-scope action instead. Report what you tested, what you could not, and why.
+
 ## Where the program facts live
 
 `research/private/msrc/PROGRAM.md` (scope, awards, multipliers, terms), `LAB.md` (host
