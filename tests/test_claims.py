@@ -240,3 +240,37 @@ def test_the_canonical_phrasing_of_an_independence_claim_is_mined():
     claims = extract_claims(FIXTURES / "OrderClaimVault.sol")
     assert [c.kind for c in claims] == ["ORDERING"]
     assert "does not matter" in claims[0].text
+
+
+def test_a_capital_claim_is_tested_by_funding_the_actor():
+    """An attacker with no capital is the assumption the flash primitive removes.
+
+    The token model carries a per-actor balance, so the bundle search really runs
+    (79k bundles here) and its answer is a bounded miss with the bound printed --
+    never a proof that the claim holds.
+    """
+    report = audit(FIXTURES.parent / "solvency/Solvency.sol",
+                   docs=[FIXTURES / "SECURITY.md"], contract="SolvencyToken")
+    verdict = report.verdicts[0]
+    assert verdict.verdict == "HOLDS_IN_BOUND", render(report)
+    bound = verdict.bound
+    assert "flash:" in bound and "bundle(s)" in bound
+    assert "bounded miss" in bound
+
+
+def test_a_capital_claim_the_model_cannot_fund_names_why():
+    """A model with no per-actor asset family is UNMODELLED, not immune."""
+    report = audit(FIXTURES.parent / "solvency/Solvency.sol",
+                   docs=[FIXTURES / "SECURITY.md"], contract="VulnerableBank")
+    verdict = report.verdicts[0]
+    assert verdict.verdict == "NO_LEAD", render(report)
+    assert "no per-actor asset family" in verdict.bound
+
+
+def test_a_document_claim_on_a_multi_contract_tree_names_the_contract_it_needs():
+    """The audit refuses to guess which contract a document's claim is about."""
+    report = audit(FIXTURES.parent / "solvency/Solvency.sol",
+                   docs=[FIXTURES / "SECURITY.md"])
+    verdict = report.verdicts[0]
+    assert verdict.verdict == "NO_LEAD", render(report)
+    assert "name the contract the claim is about" in verdict.bound

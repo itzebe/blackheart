@@ -15553,6 +15553,7 @@ def cmd_claims(args: argparse.Namespace) -> int:
     try:
         result = audit(args.source, docs=args.docs, depth=args.depth,
                        budget=args.budget,
+                       contract=getattr(args, "contract", "") or "",
                        control=getattr(args, "control_source", "") or None)
     except Exception as exc:  # noqa: BLE001 -- an unreadable tree is a reason
         print(f"claims audit: {exc}", file=sys.stderr)
@@ -19134,6 +19135,9 @@ def build_parser() -> argparse.ArgumentParser:
                               help="certifier depth for modelled claims (default: 2)")
     claims_audit.add_argument("--budget", type=int, default=40000,
                               help="sequence budget for the certifier (default: 40000)")
+    claims_audit.add_argument("--contract", default="",
+                              help="the contract a document's claim is about, when "
+                                   "the tree declares more than one")
     claims_audit.add_argument("--control-source", default="",
                               help="the guarded twin: an instrument that needs a "
                                    "control (the priced venue model) can then "

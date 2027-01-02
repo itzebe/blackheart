@@ -48,6 +48,10 @@ Exit codes: **0** a claim was broken, **1** every claim held within its bound,
 **2** nothing could be audited (no claim, or no model). A tree that states nothing
 about its own safety prints *"no claim found ... this is not a clean tree"*.
 
+A claim stated in a **document** (`--docs SECURITY.md`) belongs to the contract the
+document is about, and a tree with several models is not guessed at: `--contract
+NAME` names it, and without it the verdict says so.
+
 ## The instruments
 
 - **`custody`** -- the executable form of "only X may move funds". A payout that
@@ -72,6 +76,16 @@ about its own safety prints *"no claim found ... this is not a clean tree"*.
   reports the actor who ends strictly better in a field another position lost in.
   That is a measured counterexample to a universal claim, so it is `BROKEN`; the
   safe direction, and a gain with no matched loss, are not leads at all.
+- **`flash`** -- for a claim about **funding** ("an attacker would need capital",
+  "no borrowed funds can be repaid in one transaction"). It is chosen by what the
+  claim says, not by its kind, because a project states this in prose as often as
+  in a comment. The flash primitive credits the actor unlimited borrowed value for
+  one atomic bundle and asks whether the bundle can repay, so the assumption is
+  tested rather than granted. Three outcomes, each printed: `PROFITABLE` (a
+  counterexample with the borrowed amount, the net and the invariant it broke),
+  a bounded miss with the bundle count and depth (`HOLDS_IN_BOUND`, never a
+  proof), and `UNMODELLED` when the model carries no per-actor asset family
+  (`NO_LEAD`, with the reason).
 - **`math`** -- the exact-rational differential, for a claim that states a
   **rounding direction**. The claim's own direction is the property: "a deposit
   never mints more shares than the exact ratio" means the integer result must be
@@ -108,6 +122,9 @@ code differs by one guard:
 | `PriceConsumer.sol` -- a price claim on a tree with no venue | 1 | **NO_LEAD**, bound `manipulation: no venue class matched (PriceConsumer)` |
 | `OrderClaimVault.sol` -- "the order of deposits does not matter", first depositor gets double shares | 1 | **BROKEN**: `commutativity` -- the attacker ends 100 better in `balanceOf` while another position loses 100 |
 | `HonestOrderVault.sol` -- the same claim, no bonus | 1 | **HOLDS_IN_BOUND** (`metamorphic: no divergence over 2 plan(s)`) |
+| `SECURITY.md` claim + `--contract SolvencyToken` | 1 | **HOLDS_IN_BOUND**: `flash: unprofitable over 79672 bundle(s) at depth 3 -- a bounded miss, never a proof` |
+| `SECURITY.md` claim + `--contract VulnerableBank` | 1 | **NO_LEAD**: `flash: the model carries no per-actor asset family for 'attacker'` |
+| `SECURITY.md` claim, three models, no `--contract` | 1 | **NO_LEAD**: "name the contract the claim is about" |
 
 That is the whole property: the same published claim, false in one tree and true in
 the other, and the layer tells them apart.

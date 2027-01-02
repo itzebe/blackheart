@@ -296,19 +296,10 @@ def _metamorphic(claim: Claim, models: dict[str, Any]) -> tuple[
     """
     from ..metamorphic.engine import MetamorphicConfig, run_metamorphic
 
-    # The claim names a file, not a contract: the model whose surface is declared
-    # in that file is the one that speaks for it, and a tree with a single model
-    # has only one candidate.
-    stem = Path(claim.file).stem
-    chosen = [name for name in models if name == stem]
-    if not chosen and len(models) == 1:
-        chosen = list(models)
-    if not chosen:
-        return ([], []), False, (
-            f"metamorphic: no model for the contract that publishes this claim "
-            f"({claim.file}); a claim about another contract's order is not this "
-            "one's to make")
-    target = models[chosen[0]][0]
+    chosen = _model_for(claim, models)
+    if chosen not in models:
+        return ([], []), False, f"metamorphic: {chosen}"
+    target = models[chosen][0]
     from ..ingest.source_model import source_authority
 
     try:
@@ -333,6 +324,54 @@ def _metamorphic(claim: Claim, models: dict[str, Any]) -> tuple[
     return ([], []), ran, (
         f"metamorphic: {report.verdict.lower().replace('_', ' ')} over "
         f"{report.plans_run} plan(s)")
+
+
+def _flash(claim: Claim, models: dict[str, Any]) -> tuple[
+        tuple[list[str], list[str]], bool, str]:
+    """Fund the actor with borrowed value and ask whether the bundle repays.
+
+    A claim that an attack needs capital is a claim about *funding*: the flash
+    primitive credits the actor for one atomic bundle and measures the end state
+    against the debt, so "you would need millions" is a number to test.
+    """
+    from ..ingest.source_model import source_authority
+    from ..value.flash import PROFITABLE, UNMODELLED, flash_bundles
+
+    chosen = _model_for(claim, models)
+    if chosen not in models:      # `_model_for` returns the reason when it cannot
+        return ([], []), False, f"flash: {chosen}"
+    target = models[chosen][0]
+    try:
+        with source_authority():
+            report = flash_bundles(target)
+    except Exception as exc:  # noqa: BLE001 -- a refused run is a reason
+        return ([], []), False, f"flash: {str(exc).splitlines()[0][:120]}"
+    best = report.best
+    if report.status == PROFITABLE and best is not None and best.net > 0:
+        broken = ", ".join(best.broken) if best.broken else "no invariant named"
+        return ([f"flash bundle: {report.own_capital} own unit(s) borrow "
+                 f"{best.borrowed} and end {best.net} ahead of the debt "
+                 f"({report.extractable_fraction:.2%} of the modelled backing); "
+                 f"broke {broken}"], []), True, (
+            f"flash: PROFITABLE over {report.scenarios} bundle(s), depth {report.depth}")
+    if report.status == UNMODELLED:
+        return ([], []), False, f"flash: {report.note or 'the model carries no value'}"
+    return ([], []), report.status != UNMODELLED, (
+        f"flash: {report.status.lower()} over {report.scenarios} bundle(s) at depth "
+        f"{report.depth} -- a bounded miss, never a proof")
+
+
+def _model_for(claim: Claim, models: dict[str, Any]) -> str:
+    """Which model speaks for this claim, or the reason none does."""
+    stem = Path(claim.file).stem
+    if stem in models:
+        return stem
+    if len(models) == 1:
+        return next(iter(models))
+    if not models:
+        return "this tree produced no model, so no engine could run"
+    return (f"the claim is stated in {claim.file} and the tree carries "
+            f"{len(models)} models; name the contract the claim is about")
 
 
 def _math_witnesses(claim: Claim, root: Path) -> tuple[list[str], int]:
@@ -496,12 +535,19 @@ def _asymmetries(root: Path) -> list[str]:
 # --------------------------------------------------------------------------- #
 
 def audit(root: str | Path, *, docs: Iterable[str | Path] = (), depth: int = 2,
+          contract: str = "",
           budget: int = 40000,
           control: str | Path | None = None) -> ClaimAudit:
     """Mine every claim, choose an instrument for each, and report the outcome."""
     path = Path(root)
     claims = extract_claims(path, docs=docs)
     models, stack, notes = _models(path)
+    if contract:
+        if contract in models:
+            models = {contract: models[contract]}
+        else:
+            notes.append(f"{contract}: the tree does not declare this contract, so "
+                         "no engine could act on it")
     if not models:
         return ClaimAudit(root=str(path), claims=tuple(claims), verdicts=tuple(
             ClaimVerdict(claim=c, verdict="NO_MODEL", instrument="none",
@@ -545,6 +591,12 @@ def audit(root: str | Path, *, docs: Iterable[str | Path] = (), depth: int = 2,
                                    f"(<= {budget} sequences)")
             elif instrument.name == "manipulation":
                 priced, ran, note = _manipulation(claim, path, control)
+                executed = executed or ran
+                bound_parts.append(note)
+                evidence.extend(priced[0])
+                leads.extend(priced[1])
+            elif instrument.name == "flash":
+                priced, ran, note = _flash(claim, models)
                 executed = executed or ran
                 bound_parts.append(note)
                 evidence.extend(priced[0])

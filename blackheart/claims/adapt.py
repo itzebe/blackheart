@@ -69,6 +69,11 @@ def _has_family(target: Any, families: Iterable[str]) -> list[str]:
     return found
 
 
+#: How a project says "you need money to do this".
+_CAPITAL_WORDS = ("capital", "borrow", "borrowed", "flash", "collateral",
+                  "economic incentive", "well-funded", "funds required")
+
+
 def adapt(claim: Claim, *, models: dict[str, Any], stack: Iterable[str] = ()
           ) -> list[Instrument]:
     """The instruments that could falsify this claim on this tree."""
@@ -117,6 +122,20 @@ def adapt(claim: Claim, *, models: dict[str, Any], stack: Iterable[str] = ()
             "the metamorphic relations: split-additivity, reversibility and "
             "commutativity compare two runs of the same target, so an order- or "
             "first-mover-dependent outcome is a divergence the claim denies", True))
+
+    # "An attacker would need capital" is a claim about *funding*, and the
+    # flash-bundle primitive is the engine that assumes none: it credits the
+    # actor unlimited borrowed value for one atomic bundle and asks whether the
+    # bundle can repay. It is chosen by what the claim says, not by its kind,
+    # because a project states it in prose ("no economic incentive", "requires
+    # significant capital") as often as in a comment.
+    low = claim.text.casefold()
+    if any(word in low for word in _CAPITAL_WORDS):
+        instruments.append(Instrument(
+            "flash",
+            "the flash-bundle primitive: the actor is funded with borrowed value "
+            "for one atomic bundle, so 'an attacker would need capital' is "
+            "tested rather than assumed", True))
 
     if claim.kind == "ROUNDING":
         instruments.append(Instrument(

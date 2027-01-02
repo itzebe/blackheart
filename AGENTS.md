@@ -741,7 +741,15 @@ of "only X may move funds": a payout that reads a per-caller claim or compares t
 caller to an authority is guarded -- even when the model could not lower that check
 into a guard -- and a payout that consults nothing about its caller pays anyone.
 It is measured from the rest state **and** a funded one, because a vault holds
-nothing before it is funded and every payout would otherwise move zero. A claim about **order or independence** ("the order of deposits does not matter")
+nothing before it is funded and every payout would otherwise move zero. A claim about **capital** ("an attacker would need funds", "no borrowed funds can
+be repaid in one transaction") is tested by the flash primitive, which funds the
+actor for one atomic bundle and measures the end state against the debt: measured
+on the real `SolvencyToken` model it searched **79,672 bundles at depth 3** and
+reported `unprofitable ... a bounded miss, never a proof`, and on a model with no
+per-actor asset family it is `UNMODELLED` with that reason. A claim stated in a
+**document** (`--docs SECURITY.md`) needs `--contract NAME` when the tree carries
+several models; the audit refuses to guess which contract a document is about.
+A claim about **order or independence** ("the order of deposits does not matter")
 is falsified by the metamorphic relations, which need no invariant: two equal
 deposits by two actors run in both orders, and a first-mover bonus gives one 100
 more shares and the other 100 fewer -- the claim contradicted by a measured pair
