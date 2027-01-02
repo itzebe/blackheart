@@ -11394,12 +11394,23 @@ def cmd_preflight(args: argparse.Namespace) -> int:
     """Read a program's documents and exclude its known issues before any work."""
     from .program_intel import run_preflight
 
+    # Filtered the same way `preflight` filters, so a blank --doc cannot make the
+    # counts disagree: the CLI would pass its own check and the call would raise.
+    docs = [doc for doc in (args.doc or []) if str(doc).strip()]
+    kinds = args.kind or ["policy"]
+    if len(kinds) > 1 and len(kinds) != len(docs):
+        print(
+            f"preflight: {len(kinds)} --kind value(s) for {len(docs)} --doc argument(s); "
+            f"give one kind for every document, or a single kind for all of them",
+            file=sys.stderr,
+        )
+        return 2
     report = run_preflight(
         args.program,
-        args.doc or [],
+        docs,
         root=args.root,
         extra_issues=args.issue or [],
-        kind=args.kind,
+        kind=kinds[0] if len(kinds) == 1 else kinds,
         timeout=args.timeout,
     )
     if args.json:
@@ -22682,8 +22693,10 @@ def build_parser() -> argparse.ArgumentParser:
                     help="URL or file path of a program document (repeatable)")
     pf.add_argument("--issue", action="append", default=[],
                     help="a known issue the operator states directly (repeatable)")
-    pf.add_argument("--kind", default="policy",
-                    help="document kind: policy | known-issues | audit | disclosures")
+    pf.add_argument("--kind", action="append", default=None,
+                    help="document kind: policy | known-issues | audit | disclosures "
+                         "(repeat once per --doc to label each document, or give one "
+                         "for all of them)")
     pf.add_argument("--root", default=DEFAULT_KNOWN_ROOT,
                     help="where per-program corpora are written")
     pf.add_argument("--timeout", type=float, default=25.0)

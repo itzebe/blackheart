@@ -198,6 +198,14 @@ _AUDIT_SECTION_HEADING = re.compile(r"^\s*[A-Z]\.\s+\S")
 #: ("4. Functions invariant and invalidate_prior_transactions called in wrong
 #: order"). Trail of Bits numbers its findings and prints the id in the body.
 _AUDIT_ENTRY_HEADING = re.compile(r"^\s*\d{1,2}\.\s+(?P<title>[A-Z][^\n]{4,140})$")
+#: An audit that numbers each finding in several parts ("2.1.1 Potential DoS in
+#: function batch_withdraw()"). The single-part form above does not match it, and
+#: BlockSec writes every report this way.
+_AUDIT_ENTRY_MULTI = re.compile(
+    r"^\s*(?P<id>\d{1,2}(?:\.\d{1,2})+)\s+(?P<title>[A-Z][^\n]{3,160})$")
+#: The label an audit prints on the line immediately under a finding's title.
+_AUDIT_ENTRY_METADATA = re.compile(
+    r"^\s*(?:Severity|Status|Introduced by|Impact)\b", re.I)
 #: A PDF code listing labels its ranges ("L21C5-L37C6"); that is a source
 #: range, not a finding id, and taking it made a code excerpt a known issue.
 _CODE_RANGE_ID = re.compile(r"^L\d+C\d+-L\d+C\d+$")
@@ -212,6 +220,37 @@ def _opens_audit_findings(title: str) -> bool:
     if not _AUDIT_HEADING.match(title):
         return False
     return not any(word in title for word in _AUDIT_HEADING_REJECT)
+
+
+def _structured_audit_entries(text: str) -> list[str]:
+    """Findings numbered by their own heading and labelled on the line below it.
+
+    A PDF-reduced audit prints one finding per section ("2.1.1 Potential DoS in
+    function batch_withdraw()") with its ``Severity``/``Status`` on the next line,
+    and the register heading ("4 Findings") does not always survive the reduction,
+    so the section never opened and the whole report read as having no findings.
+
+    The label on the *immediately* following line is what separates a finding from
+    its two lookalikes: the table of contents repeats the identical numbered title
+    (followed by dots and a page number), and a parent section ("2.1 DeFi
+    Security") is followed by its own first child rather than by metadata.
+    """
+    lines = text.splitlines()
+    titles: list[str] = []
+    seen: set[str] = set()
+    for index, line in enumerate(lines):
+        match = _AUDIT_ENTRY_MULTI.match(line)
+        if match is None:
+            continue
+        following = next(
+            (row.strip() for row in lines[index + 1:index + 4] if row.strip()), "")
+        if not _AUDIT_ENTRY_METADATA.match(following):
+            continue
+        title = " ".join(match.group("title").split())
+        if title and title not in seen:
+            seen.add(title)
+            titles.append(title)
+    return titles
 
 
 def _opens_known_section(title: str) -> bool:
@@ -974,6 +1013,20 @@ def extract_known_issues(
 
     flush_entry()
     flush_section()
+    if kind == "audit" and not issues:
+        # The register heading did not survive the reduction, but the findings are
+        # still there, numbered and labelled. Read them by their own shape rather
+        # than reporting the report as having none.
+        for title in _structured_audit_entries(text):
+            issue = KnownIssue(
+                text=title,
+                section="audit",
+                source_url=source_url,
+                source_sha256=source_sha256,
+            )
+            if issue.key and issue.key not in seen:
+                seen.add(issue.key)
+                issues.append(issue)
     return issues
 
 

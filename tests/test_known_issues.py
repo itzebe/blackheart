@@ -905,3 +905,115 @@ def test_a_bulletless_register_of_short_titles_keeps_every_entry():
         "Unbounded Fee Setter",
         "Missing Access Control",
     ]
+
+
+#: A PDF-reduced audit that numbers each finding by its own section and prints
+#: its severity/status underneath, with no register heading left standing. This
+#: is the shape every BlockSec report has; the extractor read it as *zero*
+#: findings, which is the worst possible answer for a corpus.
+BLOCKSEC_SHAPE = """\
+Contents
+1 Introduction 1
+1.1 About Target Contracts . . . . . . . . . . . . . . . . . . . . . . . . . . . . . 1
+2.1.1 Potential DoS in function batch_withdraw() . . . . . . . . . . . . . . 4
+2.1.2 Lack of minimum value check in function deposit() . . . . . . . . . . 6
+2.3.1 Potential centralization risk . . . . . . . . . . . . . . . . . . . . . . . . . 16
+
+Chapter 2 Findings 4
+1 Potential DoS in function batch_withdraw() DeFi Security Confirmed
+2 Low Lack of minimum value check in function deposit() DeFi Security Confirmed
+3 - Potential centralization risk Note -
+
+The details are provided in the following sections.
+2.1 DeFi Security
+2.1.1 Potential DoS in function batch_withdraw()
+Severity Low
+Status Confirmed
+Introduced by Version 1
+Description The batch_withdraw() function is invoked by a privileged role.
+
+2.1.2 Lack of minimum value check in function deposit()
+Severity Low
+Status Confirmed
+Description deposit() accepts a zero amount.
+
+2.3 Notes
+2.3.1 Potential centralization risk
+Introduced by Version 1
+Description privileged roles can set parameters.
+"""
+
+
+def test_a_pdf_audit_numbered_by_section_is_read_without_a_register_heading():
+    """The register heading may not survive the PDF reduction; the entries do.
+
+    Requiring the severity/status label on the *immediately* following line is
+    what separates a finding from its two lookalikes: the table of contents
+    repeats the identical numbered title, and a parent section ("2.1 DeFi
+    Security") is followed by its own first child instead of by metadata.
+    """
+    issues = extract_known_issues(BLOCKSEC_SHAPE, kind="audit")
+    texts = [issue.text for issue in issues]
+    assert len(texts) == 3, texts
+    assert "Potential DoS in function batch_withdraw()" in texts
+    assert "Lack of minimum value check in function deposit()" in texts
+    assert "Potential centralization risk" in texts
+    # A parent section is a container, not a finding.
+    assert "DeFi Security" not in texts
+    assert "Notes" not in texts
+    # Nor is a page number or a dotted contents line an entry.
+    assert not any("..." in t for t in texts)
+
+
+def test_a_numbered_section_without_a_status_label_is_not_a_finding():
+    """Precision: numbering alone never makes a line a documented issue.
+
+    Any document with numbered sections would otherwise contribute its whole
+    structure to the corpus, and a corpus of structure excludes everything.
+    """
+    text = (
+        "2.1 DeFi Security\n"
+        "2.1.1 Some Internal Helper\n"
+        "Description this section explains a helper.\n"
+        "2.1.2 Another Helper\n"
+        "Description this section explains another helper.\n"
+    )
+    assert extract_known_issues(text, kind="audit") == []
+
+
+def test_the_structured_form_is_read_only_for_an_audit_document():
+    """In a policy, a numbered section is never a register of findings."""
+    assert extract_known_issues(BLOCKSEC_SHAPE, kind="policy") == []
+
+
+def test_each_document_gets_its_own_kind(tmp_path):
+    """A policy and an audit are read in one call, and each must be labelled.
+
+    One kind for every document labelled the audit "policy", so its findings were
+    never extracted -- the corpus silently missed them.
+    """
+    policy = tmp_path / "policy.txt"
+    policy.write_text(
+        "## Known issues\n- Reentrancy in the withdraw path\n", encoding="utf-8")
+    audit = tmp_path / "audit.txt"
+    audit.write_text(BLOCKSEC_SHAPE, encoding="utf-8")
+
+    report = preflight(
+        "acme",
+        [str(policy), str(audit)],
+        root=str(tmp_path),
+        kind=["policy", "audit"],
+    )
+    assert [d.kind for d in report.documents] == ["policy", "audit"]
+    texts = [issue.text for issue in report.corpus.issues]
+    assert "Reentrancy in the withdraw path" in texts
+    assert "Potential DoS in function batch_withdraw()" in texts
+
+
+def test_a_kind_count_that_does_not_match_the_documents_is_refused(tmp_path):
+    policy = tmp_path / "policy.txt"
+    policy.write_text("## Known issues\n- Reentrancy in the withdraw path\n",
+                      encoding="utf-8")
+    with pytest.raises(ValueError, match="kind"):
+        preflight("acme", [str(policy)], root=str(tmp_path),
+                  kind=["policy", "audit"])
