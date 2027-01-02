@@ -5649,7 +5649,9 @@ def cmd_vrp(args: argparse.Namespace) -> int:
                   f"{', '.join(p.id for p in vrp.programs())}", file=sys.stderr)
             return 2
         try:
-            snapshot = vrp_policy.fetch_policy(program.id, program.policy_url, store=store)
+            snapshot = vrp_policy.fetch_policy(
+                program.id, program.policy_url, store=store,
+                render=getattr(args, "render", False))
         except (OSError, ValueError) as exc:
             print(f"vrp: policy not retrieved: {exc}", file=sys.stderr)
             return 2
@@ -5662,6 +5664,10 @@ def cmd_vrp(args: argparse.Namespace) -> int:
             print(f"bytes      : {snapshot.size}")
             print(f"sha256     : {snapshot.sha256}")
             print(f"reference  : {snapshot.reference}")
+            print(f"prose      : {len(snapshot.visible_text)} char(s) "
+                  f"({'readable rules' if snapshot.substantive else 'no readable rule'})")
+            if snapshot.render_detail:
+                print(f"render     : {snapshot.render_detail}")
         return 0
 
     asset = getattr(args, "asset", "")
@@ -17609,6 +17615,9 @@ def build_parser() -> argparse.ArgumentParser:
                     help="directory holding policy snapshots (default ~/.blackheart/vrp/policies)")
     vr.add_argument("--fetch-policy", default="",
                     help="fetch this program's official policy, hash it, store it, print the reference")
+    vr.add_argument("--render", action="store_true",
+                    help="read the page through a real browser when the fetch is a "
+                         "client-rendered shell (records the rendered prose)")
     vr.add_argument("--programs", action="store_true", help="list the program table")
     vr.add_argument("--json", action="store_true", help="emit the routing as JSON")
     vr.set_defaults(func=cmd_vrp)

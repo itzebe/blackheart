@@ -62,6 +62,16 @@ class _ProseExtractor(HTMLParser):
     """
 
     _SKIP = frozenset({"script", "style", "noscript", "template"})
+    #: Block-level tags end a line of prose. Rendering the AI VRP policy as one
+    #: collapsed line left a downstream parser nothing to read headings, bullets
+    #: or table rows from, so it reported an unknown scope over a page that
+    #: states its scope.
+    _BLOCK = frozenset({
+        "p", "div", "br", "li", "ul", "ol", "dl", "dt", "dd", "tr", "table",
+        "thead", "tbody", "section", "article", "header", "footer", "nav",
+        "main", "aside", "h1", "h2", "h3", "h4", "h5", "h6", "blockquote",
+        "pre", "figure", "figcaption", "form", "hr",
+    })
 
     def __init__(self) -> None:
         super().__init__(convert_charrefs=True)
@@ -71,17 +81,23 @@ class _ProseExtractor(HTMLParser):
     def handle_starttag(self, tag: str, attrs: list[tuple[str, Optional[str]]]) -> None:
         if tag in self._SKIP:
             self._skipping += 1
+        elif tag in self._BLOCK:
+            self._parts.append("\n")
 
     def handle_endtag(self, tag: str) -> None:
         if tag in self._SKIP and self._skipping:
             self._skipping -= 1
+        elif tag in self._BLOCK:
+            self._parts.append("\n")
 
     def handle_data(self, data: str) -> None:
         if not self._skipping:
             self._parts.append(data)
 
     def prose(self) -> str:
-        return _WS_RE.sub(" ", " ".join(self._parts)).strip()
+        lines = (_WS_RE.sub(" ", line).strip()
+                 for line in "".join(self._parts).split("\n"))
+        return "\n".join(line for line in lines if line)
 
 
 def visible_text(text: str) -> str:
@@ -92,6 +108,11 @@ def visible_text(text: str) -> str:
     return parser.prose()
 
 
+def _prose(text: str) -> str:
+    """Visible prose, whether the input is a document or already prose."""
+    return text if "<" not in text else visible_text(text)
+
+
 def is_substantive(text: str) -> bool:
     """Whether a fetched document carries rules a person could read.
 
@@ -100,7 +121,7 @@ def is_substantive(text: str) -> bool:
     vocabulary inside that prose. A page that fails any of them says so, and the
     caller must read the rules in a browser instead of assuming them.
     """
-    prose = visible_text(text)
+    prose = _prose(text)
     if len(prose) < _MIN_PROSE:
         return False
     if len(prose) / max(1, len(text)) < _MIN_PROSE_RATIO:
@@ -119,11 +140,20 @@ class PolicySnapshot:
     sha256: str
     size: int
     text: str
+    #: The visible prose of a browser-rendered reading, when one was taken. The
+    #: fetched ``text`` stays the integrity authority; this is what a reader saw.
+    rendered_text: str = ""
+    #: Why the reading is rendered or not, so an empty render is never "no rules".
+    render_detail: str = ""
+
+    @property
+    def rendered(self) -> bool:
+        return bool(self.rendered_text)
 
     @property
     def visible_text(self) -> str:
-        """The snapshot's prose, or the page title when it is a rendered shell."""
-        return visible_text(self.text)
+        """The snapshot's readable prose: the rendered reading when one was taken."""
+        return _prose(self.rendered_text or self.text)
 
     @property
     def substantive(self) -> bool:
@@ -134,7 +164,7 @@ class PolicySnapshot:
         snapshot is intact; this flag says whether anyone could *read* a rule in
         it, so a routing never implies the policy was understood when it was not.
         """
-        return is_substantive(self.text)
+        return is_substantive(self.rendered_text or self.text)
 
     @property
     def reference(self) -> str:
@@ -151,9 +181,14 @@ class PolicySnapshot:
             "size": self.size,
             "reference": self.reference,
             "substantive": self.substantive,
+            "rendered": self.rendered,
+            "render_detail": self.render_detail,
         }
         if include_text:
             data["text"] = self.text
+            # The rendered reading travels with the snapshot: a verification that
+            # cannot see it would report a readable policy as unreadable.
+            data["rendered_text"] = self.rendered_text
         return data
 
 
@@ -170,12 +205,19 @@ def store_path(program: str, store: Optional[Path] = None, digest: str = "") -> 
 
 
 def fetch_policy(program: str, policy_url: str, *, timeout: float = 20.0,
-                 store: Optional[Path] = None) -> PolicySnapshot:
+                 store: Optional[Path] = None, render: bool = False,
+                 render_timeout: float = 60.0) -> PolicySnapshot:
     """Fetch a program's official policy over HTTPS and store a hashed snapshot.
 
     A non-HTTPS URL is refused before any request: a policy is the authority a
     routing rests on, and fetching it over a downgradeable channel would make
     the verification meaningless.
+
+    ``render=True`` takes a second reading through a real browser when the fetch
+    is not substantive. The fetched bytes stay the integrity authority; the
+    rendered prose is what a person could actually read, so a client-rendered
+    rules page yields its rules instead of its title. A render that cannot run
+    records the reason and leaves the snapshot unreadable -- never silently clean.
     """
     if not policy_url.lower().startswith("https://"):
         raise ValueError(f"{policy_url!r} is not https; refusing to fetch a policy over it")
@@ -187,6 +229,14 @@ def fetch_policy(program: str, policy_url: str, *, timeout: float = 20.0,
     if len(raw) > _MAX_BYTES:
         raise ValueError(f"policy document exceeds {_MAX_BYTES} bytes")
     text = raw.decode("utf-8", "replace")
+    rendered_text, render_detail = "", ""
+    if render and not is_substantive(text):
+        from ..web.js_runtime import dump_dom
+
+        dom, why = dump_dom(final_url, timeout=render_timeout)
+        render_detail = why
+        if dom:
+            rendered_text = visible_text(dom)
     snapshot = PolicySnapshot(
         program=program,
         policy_url=policy_url,
@@ -196,6 +246,8 @@ def fetch_policy(program: str, policy_url: str, *, timeout: float = 20.0,
         sha256=hashlib.sha256(raw).hexdigest(),
         size=len(raw),
         text=text,
+        rendered_text=rendered_text,
+        render_detail=render_detail,
     )
     payload = json.dumps(snapshot.to_dict(), indent=2)
     latest = store_path(program, store)
@@ -238,7 +290,7 @@ def verify_reference(reference: str, *, store: Optional[Path] = None) -> tuple[b
     # Recomputed from the stored text, never read from the stored flag: a
     # snapshot written before this check was honest (or hand-edited to claim it)
     # would otherwise certify readable rules over a page that has none.
-    readable = ("yes" if is_substantive(text)
+    readable = ("yes" if is_substantive(data.get("rendered_text") or text)
                 else "no - the page may be client-rendered; read the rules in a browser")
     return (True, f"verified against snapshot {path.name} retrieved "
                   f"{data.get('retrieved_at', '?')} (rule text present: {readable})")

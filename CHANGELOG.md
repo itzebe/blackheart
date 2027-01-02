@@ -7,6 +7,17 @@ All notable changes to BLACKHEART are recorded here. The format follows
 ## [Unreleased]
 
 ### Added
+- `vrp --fetch-policy <program> --render` reads a policy page that only exists
+  after JavaScript runs. Every official Google VRP page is a client-rendered
+  shell, so the fetched document carries no rule and the layer could prove
+  integrity but not scope; the rules are now read through a real browser
+  (`chromium --dump-dom`, the optional browser `web/js_runtime.py` already owns)
+  and stored beside the fetched bytes as `rendered_text`. The fetched SHA-256
+  stays the integrity authority a `--policy-ref` is checked against. Measured on
+  the AI VRP page: 58 characters of visible prose before, ~22,900 after, and the
+  snapshot verifies `rule text present: yes`. A render that cannot run is
+  recorded as `render_detail` and stays unreadable; a page that already carries
+  readable rules is not rendered again. Acceptance bar: `tests/test_vrp.py`.
 - The grounding self-audit (`grounding/selfaudit.py`, `blackheart ground --self`).
   The claim gate audited the document an operator named, which is the wrong shape
   for the failure it exists to stop: the documents an agent writes are the ones

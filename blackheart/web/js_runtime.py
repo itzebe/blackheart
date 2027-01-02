@@ -121,6 +121,37 @@ def _chromium_command(chromium: str, url: str, profile: str) -> list[str]:
             "--virtual-time-budget=5000", "--dump-dom", url]
 
 
+def dump_dom(url: str, *, timeout: float = 60.0,
+             browser: str | None = None) -> tuple[str, str]:
+    """Render ``url`` in a real browser and return its DOM, or ``("", reason)``.
+
+    The one caller that needs this is a page whose rules are rendered in
+    JavaScript: a plain fetch returns a shell whose visible prose is the page
+    title, and no amount of reading the bytes finds a rule. Returns the rendered
+    DOM and the reason it worked (or did not), so a caller can never mistake an
+    empty render for a page with no rules.
+    """
+    ready, why = chromium_ready(browser)
+    if not ready:
+        return "", f"no browser to render the page: {why}"
+    chromium = browser or chromium_path()
+    assert chromium is not None  # chromium_ready() proved a binary exists
+    try:
+        with tempfile.TemporaryDirectory(prefix="blackheart-chromium-") as profile:
+            out = subprocess.run(_chromium_command(chromium, url, profile),
+                                 capture_output=True, timeout=timeout, check=False)
+    except subprocess.TimeoutExpired:
+        return "", f"the browser did not finish within {timeout:.0f}s"
+    except Exception as exc:  # noqa: BLE001
+        return "", f"{type(exc).__name__}: {exc}"
+    if out.returncode:
+        return "", f"the browser exited {out.returncode}"
+    dom = out.stdout.decode("utf-8", "replace")
+    if not dom.strip():
+        return "", "the browser produced no output"
+    return dom, f"rendered {len(dom)} bytes of DOM"
+
+
 def _same_origin(endpoints: list[str], url: str, same_origin_only: bool) -> list[str]:
     if not same_origin_only:
         return sorted(set(endpoints))
