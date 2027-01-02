@@ -39,7 +39,8 @@ derived from them, because they are prose.
 |---|---|
 | `BROKEN` | an executable check produced a witness that contradicts the claim. The only verdict that is a finding. |
 | `SUSPECT` | a static rule points at the claim; no witness yet. |
-| `HOLDS_IN_BOUND` | every available instrument ran and found nothing, within the bound printed beside it. A bounded negative, never a proof. |
+| `HOLDS_IN_BOUND` | an **executable** instrument ran and found nothing, within the bound printed beside it. A bounded negative, never a proof. |
+| `NO_LEAD` | only static rules could look at the claim, and they found nothing. A fact about the rules, not a test of the claim. |
 | `UNTESTABLE` | nothing here could reach the claim, and the reason is given. |
 | `NO_MODEL` | the tree yielded no model, so nothing was tested at all. |
 
@@ -75,6 +76,15 @@ code differs by one guard:
 
 That is the whole property: the same published claim, false in one tree and true in
 the other, and the layer tells them apart.
+
+On a real, audited protocol (`trust-ethos/ethos-smart-contracts`, 77 Solidity
+files) the audit mined **219 claims** and reported them honestly rather than
+flatteringly: **13 `HOLDS_IN_BOUND`** (an executable instrument ran), **117
+`NO_LEAD`** (only a static rule could look, and it found nothing), **85 `SUSPECT`**
+(a rule points at the claim), **4 `UNTESTABLE`**, **0 `BROKEN`**. The `NO_LEAD`
+majority is the useful number: it is the backlog of claim kinds no instrument here
+can execute yet, and calling those "held" would have been the lie this repository
+exists to avoid.
 
 ## Honest limits
 

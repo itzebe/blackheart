@@ -116,7 +116,12 @@ def _kind_of(sentence: str) -> tuple[str, tuple[str, ...]]:
 
 def _is_claim(sentence: str) -> bool:
     low = sentence.casefold()
-    return any(modal in low for modal in MODALS) and len(low.split()) >= 4
+    words = [w for w in re.findall(r"[A-Za-z][A-Za-z'\-]*", sentence)]
+    # A heading ("--- Immutable parameters ---") carries a modal word and states
+    # nothing; a claim needs enough words to assert something.
+    if len(words) < 4:
+        return False
+    return any(modal in low for modal in MODALS)
 
 
 def _claims_from_text(text: str, *, file: str, first_line: int,

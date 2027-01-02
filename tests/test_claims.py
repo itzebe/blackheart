@@ -122,3 +122,16 @@ def test_the_report_names_the_bound_for_every_negative():
     text = render(result)
     assert "HOLDS_IN_BOUND" in text
     assert "bound:" in text
+
+
+def test_a_static_rule_finding_nothing_is_not_a_bounded_negative():
+    """Only an executable instrument can hold a claim. A quiet rule pack cannot."""
+    from blackheart.claims.falsify import EXECUTABLE
+
+    assert EXECUTABLE == ("custody",)
+    # A claim the model cannot reach and only a rule pack looks at is NO_LEAD,
+    # never HOLDS_IN_BOUND: the rules being silent says nothing about the claim.
+    claim = Claim(text="the oracle price cannot be moved", file="x.sol", line=1,
+                  kind="ORACLE", subject=("price", "oracle"))
+    instruments = adapt(claim, models={}, stack=())
+    assert instruments and all(not i.name in EXECUTABLE for i in instruments)

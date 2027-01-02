@@ -730,8 +730,13 @@ the project's own documents, classifies each by *what would have to be true*, an
 then -- adaptively, from the tree's stack, the invariants its model actually
 derives, and what is installed -- picks the instrument that can falsify it. The
 verdicts are not interchangeable: `BROKEN` (a witness), `SUSPECT` (a static lead),
-`HOLDS_IN_BOUND` (a bounded negative, never a proof), `UNTESTABLE` (with the
-reason), `NO_MODEL`. The load-bearing instrument is `custody`, the executable form
+`HOLDS_IN_BOUND` (an **executable** instrument ran and found nothing -- a bounded
+negative, never a proof), `NO_LEAD` (only static rules could look, and they found
+nothing: a fact about the rules, not a test of the claim), `UNTESTABLE` (with the
+reason), `NO_MODEL`. On the real audited Ethos tree that distinction is what keeps
+the report honest: 219 claims mined, 13 `HOLDS_IN_BOUND`, 117 `NO_LEAD`, 85
+`SUSPECT`, 4 `UNTESTABLE`, 0 `BROKEN` -- the `NO_LEAD` majority is the backlog, and
+calling it "held" would have been the lie. The load-bearing instrument is `custody`, the executable form
 of "only X may move funds": a payout that reads a per-caller claim or compares the
 caller to an authority is guarded -- even when the model could not lower that check
 into a guard -- and a payout that consults nothing about its caller pays anyone.

@@ -6,8 +6,10 @@ things to the person deciding whether to trust the protocol:
 ``BROKEN``         an executable check produced a witness that contradicts the
                    claim. This is the only verdict that is a finding.
 ``SUSPECT``        a static lead points at the claim; no witness yet.
-``HOLDS_IN_BOUND`` every available instrument ran and found nothing, within the
+``HOLDS_IN_BOUND`` an **executable** instrument ran and found nothing, within the
                    bound printed beside it -- a bounded negative, not a proof.
+``NO_LEAD``        only static rules could look at the claim, and they found
+                   nothing: that is not a test of the claim.
 ``UNTESTABLE``     nothing here could reach the claim, and the reason is given.
 ``NO_MODEL``       the tree yielded no model, so nothing was tested at all.
 """
@@ -22,6 +24,10 @@ from typing import Any, Iterable
 
 from .adapt import Instrument, adapt
 from .extract import Claim, extract_claims
+
+#: Instruments that *execute* the target, and so can produce a witness. A static
+#: rule finding nothing is a fact about the rule, never about the claim.
+EXECUTABLE = ("custody",)
 
 #: The state keys that are a contract's own value.
 _VALUE_KEYS = ("__balance__",)
@@ -254,8 +260,8 @@ def _scan_leads(root: Path, categories: Iterable[str]) -> list[str]:
     for flag in getattr(report, "flags", ()) or ():
         category = str(getattr(flag, "category", "") or "")
         if any(want in category for want in wanted):
-            leads.append(f"{getattr(flag, 'rule_id', '?')} at "
-                         f"{getattr(flag, 'file', '?')}:{getattr(flag, 'line', '?')}")
+            leads.append(f"{getattr(flag, 'rule', '?')} at "
+                         f"{getattr(flag, 'path', '?')}:{getattr(flag, 'line', '?')}")
     return leads[:5]
 
 
@@ -301,13 +307,16 @@ def audit(root: str | Path, *, docs: Iterable[str | Path] = (), depth: int = 2,
         evidence: list[str] = []
         used: list[str] = []
         bound_parts: list[str] = []
+        executed = False
         for instrument in usable:
             used.append(instrument.name)
             if instrument.name == "custody":
+                executed = True
                 if custody is None:
                     custody = _unguarded_value_movers(models)
                 evidence.extend(custody)
             elif instrument.name.startswith("model:"):
+                executed = True
                 families = instrument.name.split(":", 1)[1].split(",")
                 found = _certify_family(models, families, depth=depth, budget=budget)
                 evidence.extend(found)
@@ -329,14 +338,20 @@ def audit(root: str | Path, *, docs: Iterable[str | Path] = (), depth: int = 2,
                         reason="a static rule points at this claim; no witness yet"))
                     break
         else:
+            if evidence:
+                verdict, reason = "BROKEN", ""
+            elif executed:
+                verdict, reason = "HOLDS_IN_BOUND", (
+                    "every executable instrument ran and found nothing")
+            else:
+                verdict, reason = "NO_LEAD", (
+                    "only static rules could look at this claim, and they found "
+                    "nothing -- a fact about the rules, not a test of the claim")
             verdicts.append(ClaimVerdict(
-                claim=claim,
-                verdict="BROKEN" if evidence else "HOLDS_IN_BOUND",
-                instrument=",".join(used),
+                claim=claim, verdict=verdict, instrument=",".join(used),
                 evidence=tuple(evidence[:5]),
                 bound="; ".join(bound_parts) or "bounded by the instruments listed",
-                reason=("" if evidence else
-                        "every available instrument ran and found nothing")))
+                reason=reason))
             continue
     return ClaimAudit(root=str(path), claims=tuple(claims),
                       verdicts=tuple(verdicts), stack=stack, notes=tuple(notes))
