@@ -48,14 +48,21 @@ class LanguageReproSpec:
     balances_field: str = "balances"
     total_field: str = "total"
     invariant: str = "conservation"
+    dialect: str = ""
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "LanguageReproSpec":
         steps = tuple({"action": str(s.get("action", "")),
                        "args": list(s.get("args", []))}
                       for s in data.get("steps", []))
+        language = str(data.get("language", "")).lower()
+        dialect = str(data.get("dialect", "")).lower()
+        # ``sui`` is a dialect of Move, not a language of its own; a spec may spell
+        # either the language or the dialect.
+        if language == "sui":
+            language, dialect = "move", "sui"
         return cls(
-            language=str(data.get("language", "")).lower(),
+            language=language,
             source=str(data.get("source", "")),
             class_name=str(data.get("class_name") or data.get("class") or ""),
             steps=steps,
@@ -64,11 +71,13 @@ class LanguageReproSpec:
             balances_field=str(data.get("balances_field", "balances")),
             total_field=str(data.get("total_field", "total")),
             invariant=str(data.get("invariant", "conservation")),
+            dialect=dialect,
         )
 
     def to_dict(self) -> dict:
         return {"language": self.language, "source": self.source,
                 "class_name": self.class_name, "steps": list(self.steps),
+                "dialect": self.dialect,
                 "accounts": list(self.accounts), "initial": self.initial,
                 "balances_field": self.balances_field,
                 "total_field": self.total_field, "invariant": self.invariant}
