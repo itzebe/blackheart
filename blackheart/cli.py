@@ -16229,15 +16229,29 @@ def cmd_guard_trace(args: argparse.Namespace) -> int:
 
 
 def cmd_aihunt(args: argparse.Namespace) -> int:
-    """Two accounts, one plant, one observation: did content cross accounts?"""
-    from .aihunt import load_plan, load_sessions, run_plan
+    """Two accounts, one plant, one observation: did content cross accounts?
+
+    A plan may declare several *surfaces*; each carries the programme category it
+    targets, and a surface whose claim the programme excludes is refused before a
+    request is sent. ``--surface`` narrows the sweep to the named ones.
+    """
+    from .aihunt import (load_plan, load_sessions, load_surfaces, load_tenancy,
+                         run_plan, run_surfaces)
 
     try:
-        plan = load_plan(args.plan)
         sessions = load_sessions(args.sessions)
+        tenancy = load_tenancy(args.sessions)
+        surfaces = load_surfaces(args.plan) if args.surfaces else []
+        plan = None if surfaces else load_plan(args.plan)
     except (OSError, ValueError, KeyError) as exc:
         print(f"aihunt: cannot load the run: {exc}", file=sys.stderr)
         return 2
+    if args.surface:
+        wanted = {name.strip() for name in args.surface.split(",") if name.strip()}
+        surfaces = [s for s in surfaces if s.name in wanted]
+        if not surfaces:
+            print(f"aihunt: no declared surface matches {sorted(wanted)}", file=sys.stderr)
+            return 2
     if not args.authorization:
         print("aihunt: --authorization RECORD is required; a cross-user run is "
               "active testing and is never inferred", file=sys.stderr)
@@ -16247,6 +16261,38 @@ def cmd_aihunt(args: argparse.Namespace) -> int:
     except (OSError, ValueError, KeyError) as exc:
         print(f"aihunt: cannot load the authorization record: {exc}", file=sys.stderr)
         return 2
+
+    if surfaces:
+        declared_asset = ""
+        try:
+            declared_asset = str(json.loads(Path(args.plan).read_text(
+                encoding="utf-8")).get("base_url", ""))
+        except (OSError, ValueError):
+            declared_asset = ""
+        try:
+            sweep = run_surfaces(surfaces, sessions, record, timeout=args.timeout,
+                                 allow_private=args.allow_private,
+                                 policy_ref=args.policy_ref,
+                                 base_url=declared_asset,
+                                 distinct_projects=tenancy)
+        except Exception as exc:  # noqa: BLE001 - a refused gate is a verdict
+            print(f"aihunt: blocked: {exc}", file=sys.stderr)
+            return 2
+        if args.json:
+            print(json.dumps(sweep.to_dict(), indent=2))
+        else:
+            print(sweep.render())
+            if sweep.policy_ref:
+                print(f"\npolicy  : {sweep.policy_ref}  ({sweep.policy_url})")
+        if args.out:
+            Path(args.out).write_text(json.dumps(sweep.to_dict(), indent=2),
+                                      encoding="utf-8")
+        if sweep.verdict == "LEAD":
+            return 0
+        if sweep.verdict == "NO_CROSS_USER_EFFECT":
+            return 1
+        return 2
+
     try:
         result = run_plan(plan, sessions, record, timeout=args.timeout,
                           allow_private=args.allow_private)
@@ -17997,6 +18043,13 @@ def build_parser() -> argparse.ArgumentParser:
     ad.add_argument("--allow-private", action="store_true",
                     help="allow a loopback/private destination (a local fixture, never a live target)")
     ad.add_argument("--timeout", type=float, default=15.0)
+    ad.add_argument("--surfaces", action="store_true",
+                    help="the plan declares several surfaces; sweep each one's claim")
+    ad.add_argument("--surface", default="",
+                    help="with --surfaces, run only these (comma-separated names)")
+    ad.add_argument("--policy-ref", default="",
+                    help="the verified policy snapshot the claims are judged against "
+                         "(e.g. ai-vrp:<sha-prefix>)")
     ad.add_argument("--out", default="", help="write the result JSON here")
     ad.add_argument("--json", action="store_true")
     ad.set_defaults(func=cmd_aihunt)

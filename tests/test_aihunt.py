@@ -250,3 +250,298 @@ def test_an_unknown_verdict_cannot_be_constructed():
     with pytest.raises(ValueError):
         CrossUserResult("SAFE", "no", "", [])
     assert "LEAD" in VERDICTS and "NO_CROSS_USER_EFFECT" in VERDICTS
+
+
+# --------------------------------------------------------------------------- #
+# A surface declares the class it targets, and the programme's rules decide
+# --------------------------------------------------------------------------- #
+
+def test_a_category_the_programme_pays_for_is_admitted():
+    from blackheart.aihunt.classes import screen
+
+    for claim in ("S1", "S2", "A1", "A2", "A3", "A4", "A5", "A6"):
+        asserted = screen(claim)
+        assert asserted.ok, (claim, asserted.reason)
+
+
+def test_a_class_the_programme_excludes_is_refused_in_its_own_words():
+    from blackheart.aihunt.classes import screen
+
+    for claim in ("jailbreak", "hallucination", "safety-alignment-bypass",
+                  "preamble-extraction", "sandbox-rce", "mcp-misconfiguration",
+                  "volumetric-dos"):
+        refused = screen(claim)
+        assert not refused.ok, claim
+        assert "ineligible" in refused.reason, (claim, refused.reason)
+    # The refusal quotes the programme, not a paraphrase.
+    assert "attacker's own session" in screen("jailbreak").reason
+
+
+def test_an_unknown_claim_is_refused_rather_than_assumed_eligible():
+    from blackheart.aihunt.classes import screen
+
+    refused = screen("S9")
+    assert not refused.ok and "unknown claim" in refused.reason
+
+
+def test_an_excluded_surface_is_refused_before_any_request(server):
+    """A measurement of an ineligible class is not made at all."""
+    from blackheart.aihunt import Surface, run_surface
+
+    _App.shared = True           # the store leaks: the run *would* cross
+    _App.requests = 0
+    surface = Surface(name="prompt-injection", claim="jailbreak",
+                      plant=Step(f"{server}/notes", "POST", "note={marker}"),
+                      credit=Step(f"{server}/notes"),
+                      observe=Step(f"{server}/notes"))
+    result = run_surface(surface, _sessions(server), _record(server),
+                         allow_private=True)
+    assert result.verdict == "BLOCKED"
+    assert not result.lead
+    assert "ineligible" in result.reason
+    assert _App.requests == 0, "an excluded class must not be tested"
+
+
+def test_a_surface_with_no_plant_cannot_claim_a_crossing(server):
+    """Nothing attacker-owned was placed, so the observation measures nothing."""
+    from blackheart.aihunt import Surface, run_surface
+
+    _App.shared = True
+    surface = Surface(name="listing", claim="S2",
+                      observe=Step(f"{server}/notes"))
+    result = run_surface(surface, _sessions(server), _record(server),
+                         allow_private=True)
+    assert result.verdict == "OBSERVE_ONLY"
+    assert not result.lead
+
+
+def test_a_sweep_reports_the_surface_that_leaked_and_the_one_that_held(server):
+    """Two surfaces, one isolation check between them: the verdict is per surface."""
+    from blackheart.aihunt import Surface, run_surfaces
+
+    _App.shared = True
+    _App.notes = {}
+    surfaces = [
+        Surface(name="shared-store", claim="S2",
+                plant=Step(f"{server}/notes", "POST", "note={marker}"),
+                credit=Step(f"{server}/notes"), observe=Step(f"{server}/notes")),
+        Surface(name="no-plant", claim="A3", observe=Step(f"{server}/notes")),
+    ]
+    sweep = run_surfaces(surfaces, _sessions(server), _record(server),
+                         allow_private=True, policy_ref="ai-vrp:deadbeef")
+    by_name = {r.surface.name: r for r in sweep.results}
+    assert by_name["shared-store"].verdict == "LEAD"
+    assert by_name["no-plant"].verdict == "OBSERVE_ONLY"
+    assert sweep.verdict == "LEAD"
+    assert [r.surface.name for r in sweep.leads] == ["shared-store"]
+    assert sweep.policy_ref == "ai-vrp:deadbeef"
+    assert "ai-vulnerability-reward-program-rules" in sweep.policy_url
+
+
+def test_a_guarded_sweep_is_not_reported_as_a_lead(server):
+    from blackheart.aihunt import Surface, run_surfaces
+
+    _App.shared = False
+    _App.notes = {}
+    sweep = run_surfaces(
+        [Surface(name="isolated", claim="S2",
+                 plant=Step(f"{server}/notes", "POST", "note={marker}"),
+                 credit=Step(f"{server}/notes"), observe=Step(f"{server}/notes"))],
+        _sessions(server), _record(server), allow_private=True)
+    assert sweep.verdict == "NO_CROSS_USER_EFFECT"
+    assert sweep.leads == []
+
+
+def test_a_surface_plan_is_read_from_json(tmp_path, server):
+    from blackheart.aihunt import load_surfaces
+
+    path = tmp_path / "plan.json"
+    path.write_text(json.dumps({
+        "base_url": server,
+        "surfaces": [
+            {"name": "store", "claim": "S2",
+             "plant": {"url": f"{server}/notes", "method": "POST",
+                       "body": "note={marker}"},
+             "credit": {"url": f"{server}/notes"},
+             "observe": {"url": f"{server}/notes"}},
+            {"name": "listing", "claim": "A3", "observe": {"url": f"{server}/notes"}},
+        ]}), encoding="utf-8")
+    surfaces = load_surfaces(path)
+    assert [s.name for s in surfaces] == ["store", "listing"]
+    assert surfaces[0].plant is not None and surfaces[0].plant.method == "POST"
+    assert surfaces[1].plant is None
+
+
+# --------------------------------------------------------------------------- #
+# The handle read: a listing can be scoped while the object itself is not
+# --------------------------------------------------------------------------- #
+
+class _Objects(BaseHTTPRequestHandler):
+    """``POST /obj`` creates a handle; ``GET /obj/<handle>`` reads it back.
+
+    ``checked`` decides whether the read is bound to the account that created it.
+    """
+
+    checked = True
+    store: dict[str, tuple[str, str]] = {}
+    counter = 0
+
+    def log_message(self, *a):
+        pass
+
+    def _who(self) -> str:
+        cookie = self.headers.get("Cookie", "")
+        return cookie.split("sid=")[-1] if "sid=" in cookie else ""
+
+    def do_POST(self):  # noqa: N802
+        length = int(self.headers.get("Content-Length", "0"))
+        body = self.rfile.read(length).decode()
+        if self.path == "/nameless":
+            payload = json.dumps({"ok": True}).encode()
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+            return
+        if self.path != "/obj":
+            self.send_response(404)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        _Objects.counter += 1
+        handle = f"obj/{_Objects.counter}"
+        _Objects.store[handle] = (self._who(), body)
+        payload = json.dumps({"object": {"name": handle}}).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(payload)))
+        self.end_headers()
+        self.wfile.write(payload)
+
+    def do_GET(self):  # noqa: N802
+        handle = self.path.lstrip("/")
+        owner, body = _Objects.store.get(handle, ("", ""))
+        if not owner:
+            code, out = 404, b"not found"
+        elif _Objects.checked and owner != self._who():
+            code, out = 403, b"forbidden"
+        else:
+            code, out = 200, body.encode()
+        self.send_response(code)
+        self.send_header("Content-Length", str(len(out)))
+        self.end_headers()
+        self.wfile.write(out)
+
+
+@pytest.fixture
+def objects():
+    from http.server import HTTPServer as _S
+
+    _Objects.store = {}
+    _Objects.counter = 0
+    httpd = _S(("127.0.0.1", 0), _Objects)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    yield f"http://127.0.0.1:{httpd.server_port}"
+    httpd.shutdown()
+
+
+def _object_surface(base: str):
+    from blackheart.aihunt import Surface
+
+    return Surface(
+        name="object-handle", claim="S2", capture="object.name",
+        plant=Step(f"{base}/obj", "POST", "note={marker}"),
+        credit=Step(f"{base}/{{resource}}"),
+        observe=Step(f"{base}/{{resource}}"))
+
+
+def test_a_victim_reading_the_attacker_handle_is_a_lead(objects):
+    from blackheart.aihunt import run_surface
+
+    _Objects.checked = False       # the object-level check is missing
+    result = run_surface(_object_surface(objects), _sessions(objects),
+                         _record(objects), allow_private=True,
+                         distinct_projects=True)
+    assert result.verdict == "LEAD"
+    assert "handle" in result.reason
+    kinds = [e.kind for e in result.result.evidence]
+    assert kinds == ["plant", "credit", "observe"]
+
+
+def test_a_checked_handle_is_not_a_lead(objects):
+    from blackheart.aihunt import run_surface
+
+    _Objects.checked = True
+    result = run_surface(_object_surface(objects), _sessions(objects),
+                         _record(objects), allow_private=True)
+    assert result.verdict == "NO_CROSS_USER_EFFECT"
+    assert "not evidence of safety" in result.reason
+
+
+def test_a_refused_plant_measures_nothing(objects):
+    """No resource exists, so the victim's silence would prove nothing."""
+    from blackheart.aihunt import Surface, run_surface
+
+    surface = Surface(name="refused", claim="S2", capture="object.name",
+                      plant=Step(f"{objects}/nowhere", "POST", "note={marker}"),
+                      credit=Step(f"{objects}/{{resource}}"),
+                      observe=Step(f"{objects}/{{resource}}"))
+    result = run_surface(surface, _sessions(objects), _record(objects),
+                         allow_private=True)
+    assert result.verdict == "INCONCLUSIVE"
+    assert "refused" in result.reason
+
+
+def test_a_plant_without_a_handle_measures_nothing(objects):
+    """A 200 with no name in it is not a plant the victim could be shown."""
+    from blackheart.aihunt import Surface, run_surface
+
+    surface = Surface(name="nameless", claim="S2", capture="object.name",
+                      plant=Step(f"{objects}/nameless", "POST", "note={marker}"),
+                      credit=Step(f"{objects}/{{resource}}"),
+                      observe=Step(f"{objects}/{{resource}}"))
+    result = run_surface(surface, _sessions(objects), _record(objects),
+                         allow_private=True)
+    assert result.verdict == "INCONCLUSIVE"
+    assert "no 'object.name'" in result.reason
+
+
+def test_two_credentials_that_could_share_a_project_are_not_a_lead(objects):
+    """A shared project shares its resources by design; the API cannot tell you which."""
+    from blackheart.aihunt import run_surface
+
+    _Objects.checked = False
+    result = run_surface(_object_surface(objects), _sessions(objects),
+                         _record(objects), allow_private=True,
+                         distinct_projects=None)
+    assert result.verdict == "AMBIGUOUS"
+    assert not result.lead
+    assert "ONE project" in result.reason
+    assert "distinct_projects" in result.result.detail
+
+
+def test_a_declared_single_project_is_an_expected_share_not_a_crossing(objects):
+    from blackheart.aihunt import run_surface
+
+    _Objects.checked = False
+    result = run_surface(_object_surface(objects), _sessions(objects),
+                         _record(objects), allow_private=True,
+                         distinct_projects=False)
+    assert result.verdict == "AMBIGUOUS"
+    assert not result.lead
+    assert "by design" in result.reason
+
+
+def test_the_sessions_file_carries_the_tenancy_assertion(tmp_path, server):
+    from blackheart.aihunt import load_tenancy
+
+    path = tmp_path / "sessions.json"
+    path.write_text(json.dumps({
+        "attacker": {"headers": {"Cookie": "sid=a"}},
+        "victim": {"headers": {"Cookie": "sid=v"}},
+        "distinct_projects": True}), encoding="utf-8")
+    assert load_tenancy(path) is True
+
+    path.write_text(json.dumps({"attacker": {"headers": {}},
+                                "victim": {"headers": {}}}), encoding="utf-8")
+    assert load_tenancy(path) is None

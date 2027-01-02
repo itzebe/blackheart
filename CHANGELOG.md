@@ -7,6 +7,25 @@ All notable changes to BLACKHEART are recorded here. The format follows
 ## [Unreleased]
 
 ### Added
+- `blackheart aihunt` gains **surfaces**, a **class screen** and a **handle read**,
+  because a live run against the authorised AI programme exposed three ways the
+  first version could have produced a false finding. A plan may declare several
+  surfaces (`--surfaces`, `--surface NAME`), each carrying the category it targets
+  from the programme's own table (`S1`–`S2`, `A1`–`A6`) or one of the shapes it
+  excludes -- a jailbreak in the attacker's own session, an alignment bypass,
+  preamble extraction without sensitive data, arbitrary code in a sandbox, an MCP
+  server the victim configured, a volumetric test -- and **a surface claiming an
+  excluded class sends no request at all** (`blackheart/aihunt/classes.py` holds
+  the programme's own words). A surface with no plant is `OBSERVE_ONLY` rather than
+  borrowing a neighbour's verdict. `"capture": "file.name"` runs a **handle read**
+  -- plant, read the resource back by the name the plant's own reply carried, then
+  hand that handle to the second credential -- which is the only shape that asks
+  the object-level question when a listing is scoped and the object is not. And a
+  readable handle is `LEAD` **only** when the sessions file asserts
+  `"distinct_projects": true`: two API keys of one project share resources by
+  design, so an unasserted tenancy is `AMBIGUOUS` with the remedy named. Steps also
+  carry their own `content_type` and `headers`, so a real API (a multipart upload
+  that declares its protocol) can be driven instead of only a form post.
 - `blackheart aihunt` -- the two-account differential an AI programme actually
   pays for. Rogue actions, sensitive data exfiltration and context manipulation
   are all *cross-user*, and a single account cannot demonstrate them, so the run
