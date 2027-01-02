@@ -163,9 +163,25 @@ def model_gaps(root: str, contract: str = "", *, seconds: float = 0.0,
     ``seconds``, ``since`` and ``depth`` are part of the uniform signature and
     are unused: a profile has no sequence bound.
     """
+    from ..control import load_source_tree
     from ..ingest.model_gap import profile_tree
 
+    # The backlog reader opens Solidity and Vyper contracts. On any other stack
+    # it profiled nothing, and `ways` recorded it APPLIED with zero gaps --
+    # "modelled 0/0 function(s)" printed beside a model-search witness, which
+    # reads as "the model has no backlog here". A technique that read nothing is
+    # not a technique that found nothing.
+    if not any(path.endswith((".sol", ".vy"))
+               for path in load_source_tree(root)):
+        return AdapterResult(
+            (), "the backlog reader reads Solidity and Vyper only; this tree "
+                "carried no contract to profile", False,
+            status="NOT_APPLICABLE")
     profile, _profiled = profile_tree(root, contract=contract)
+    if not profile.functions_total:
+        return AdapterResult(
+            (), "the backlog reader opened no function in this tree; a profile "
+                "that read nothing is not a clean surface", True)
     leads = tuple(
         WayLead(
             technique="model-gaps",
