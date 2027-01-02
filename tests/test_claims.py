@@ -274,3 +274,72 @@ def test_a_document_claim_on_a_multi_contract_tree_names_the_contract_it_needs()
     verdict = report.verdicts[0]
     assert verdict.verdict == "NO_LEAD", render(report)
     assert "name the contract the claim is about" in verdict.bound
+
+
+def test_the_family_test_reads_the_identifier_the_spec_actually_carries():
+    """`InvariantSpec.inv_id`, not `.id`.
+
+    Reading `.id` raised inside the tolerance `except` for every model, so the
+    certifier instrument was never selected for any claim and the report said
+    "only static rules could look at this claim" over claims it could have tested.
+    """
+    from blackheart.claims.adapt import _has_family
+    from blackheart.claims.falsify import _composition
+
+    target, _note = _composition(FIXTURES.parent / "solvency",
+                                 roots=("VulnerableBank",))
+    assert _has_family(target, ("solvency",)) == ["solvency"]
+
+
+def test_a_truncated_certifier_run_is_never_a_clean_claim():
+    """A search that stopped at its budget is neither a witness nor a negative."""
+    report = audit(FIXTURES.parent / "solvency", docs=[FIXTURES / "BACKING.md"],
+                   protocol=True, contract="VulnerableBank", depth=3, budget=40000)
+    verdict = report.verdicts[0]
+    assert verdict.verdict == "NO_LEAD", render(report)
+    assert "TRUNCATED" in verdict.bound
+    assert "never a negative" in verdict.bound
+
+
+def test_a_cross_contract_claim_is_broken_on_the_composition():
+    """"The bank holds enough of its token to cover every balance" is a relation
+    between two contracts: no single-contract model can express it, and the
+    composition breaks it with the three-step witness.
+    """
+    report = audit(FIXTURES.parent / "solvency", docs=[FIXTURES / "BACKING.md"],
+                   protocol=True, contract="VulnerableBank", depth=3, budget=400000)
+    verdict = report.verdicts[0]
+    assert verdict.verdict == "BROKEN", render(report)
+    evidence = " ".join(verdict.evidence)
+    assert "VulnerableBank:solvency:balanceOf-SolvencyToken" in evidence
+    assert "SolvencyToken.approve(spender=VulnerableBank, amount=1)" in evidence
+    assert "VulnerableBank.withdraw(amount=1)" in evidence
+
+
+def test_a_surface_with_no_operation_is_not_a_truncated_search():
+    """An interface beside an implementation cannot break an invariant.
+
+    The certifier calls an empty alphabet non-exhaustive, and on a real tree every
+    interface sits beside every implementation -- reading that as a truncation made
+    every claim on such a tree unsettled. It is a model with nothing to search.
+    """
+    from blackheart.claims.falsify import _certify_family
+    from blackheart.claims.falsify import _composition
+
+    class Empty:
+        name = "Iface"
+
+        def ops(self):
+            return []
+
+        def invariants(self):
+            return []
+
+    bank, _note = _composition(FIXTURES.parent / "solvency",
+                                roots=("VulnerableBank",))
+    witnesses, exhaustive, note = _certify_family(
+        {"Iface": (Empty(), None), "Bank": (bank, None)}, ("solvency",),
+        depth=2, budget=40000)
+    assert exhaustive is True, note
+    assert "TRUNCATED" not in note
+    assert witnesses == []

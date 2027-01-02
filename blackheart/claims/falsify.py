@@ -96,6 +96,67 @@ class ClaimAudit:
 # The model this tree yields
 # --------------------------------------------------------------------------- #
 
+def _composition(root: Path, *, roots: tuple[str, ...] = (),
+                 max_contracts: int = 12,
+                 budget_s: float = 180.0) -> tuple[Any | None, str]:
+    """Compose the tree into one target, or say why it did not.
+
+    A claim about a *relation between contracts* ("the bank holds enough of its
+    token to cover every balance") cannot be tested on any single contract: the
+    solvency only exists once the bank and its token are one model. Composing is
+    expensive, so it is bounded in contracts and in wall clock, and a bound that
+    bites is reported rather than read as "no violation".
+    """
+    import time
+
+    from ..control import load_source_tree
+    from ..ingest.import_resolve import resolve_tree
+    from ..ingest.protocol import build_protocol
+    from ..ingest.solidity import scan_source
+    from ..toolchain.enforce import self_test_authority
+
+    started = time.monotonic()
+    surfaces: dict[str, Any] = {}
+    files = list(load_source_tree(root)) if root.is_dir() else [root.name]
+    for relative in files:
+        if not str(relative).endswith(".sol"):
+            continue
+        path = root / relative if root.is_dir() else root
+        try:
+            for surface in scan_source(path.read_text(errors="ignore"),
+                                       Path(relative).name):
+                if getattr(surface, "kind", "contract") == "contract":
+                    surfaces[surface.name] = surface
+        except Exception:  # noqa: BLE001 -- an unreadable file is a note
+            continue
+    if len(surfaces) < 2:
+        return None, ("the tree declares fewer than two contracts, so there is no "
+                      "relation to compose")
+    if len(surfaces) > max_contracts:
+        return None, (f"the tree declares {len(surfaces)} contracts and the "
+                      f"composition is bounded at {max_contracts}; compose a "
+                      "narrower tree or name a contract")
+    try:
+        declarations, _gaps = resolve_tree(str(root))
+    except Exception:  # noqa: BLE001 -- declarations are an optimisation
+        declarations = {}
+    try:
+        with self_test_authority("claims-composition"):
+            target, report = build_protocol(surfaces, infer_links=True,
+                                            name=root.stem or "protocol",
+                                            roots=roots,
+                                            declarations=declarations)
+    except Exception as exc:  # noqa: BLE001 -- a refused build is a reason
+        return None, f"the composition failed: {str(exc).splitlines()[0][:120]}"
+    spent = time.monotonic() - started
+    if spent > budget_s:
+        return None, (f"the composition took {spent:.0f}s, over its "
+                      f"{budget_s:.0f}s bound")
+    modelled = len(list(target.ops())) if hasattr(target, "ops") else 0
+    return target, (f"composed {len(surfaces)} contract(s) into one model in "
+                    f"{spent:.1f}s ({modelled} operation(s))")
+
+
 def _models(root: Path) -> tuple[dict[str, Any], tuple[str, ...], list[str]]:
     """Synthesise every production contract the way the rest of the toolkit does."""
     from ..control import load_source_tree
@@ -228,25 +289,95 @@ def _unguarded_value_movers(models: dict[str, Any]) -> list[str]:
     return findings
 
 
+def _field(record: Any, *names: str) -> str:
+    """One field of a witness, whether it is a mapping or a record.
+
+    The certificate's ``violations`` are plain dicts keyed ``invariant_id`` and
+    ``minimal_sequence``. Reading ``.invariant`` off them returned ``""`` for
+    every witness, so the certifier could find a counterexample and the claim
+    layer would report none -- a silent false clean.
+    """
+    for name in names:
+        value = (record.get(name) if isinstance(record, dict)
+                 else getattr(record, name, None))
+        if value:
+            return str(value)
+    return ""
+
+
+def _sequence_text(record: Any, limit: int = 4) -> str:
+    steps = (record.get("minimal_sequence") if isinstance(record, dict)
+             else getattr(record, "sequence", None)) or ()
+    parts = []
+    for step in list(steps)[:limit]:
+        actor = step.get("actor", "?") if isinstance(step, dict) else "?"
+        action = step.get("action", "?") if isinstance(step, dict) else str(step)
+        params = step.get("params", {}) if isinstance(step, dict) else {}
+        args = ", ".join(f"{k}={v}" for k, v in params.items())
+        parts.append(f"{actor}:{action}({args})")
+    return " -> ".join(parts)
+
+
 def _certify_family(models: dict[str, Any], families: Iterable[str],
-                    *, depth: int = 2, budget: int = 40000) -> list[str]:
-    """Run the bounded-exhaustive certifier and keep witnesses of these families."""
+                    *, depth: int = 2, budget: int = 40000
+                    ) -> tuple[list[str], bool, str]:
+    """Run the bounded-exhaustive certifier and keep witnesses of these families.
+
+    Returns ``(witnesses, exhaustive, note)``. ``exhaustive`` is true only when
+    **every** run over the models of this tree completed its bound: a search that
+    stopped at its sequence budget is not a negative, and reading it as one is the
+    false clean this repository refuses. Measured: the solvency fixture's
+    composition is exhaustive at depth 2 (6,384 of 12,656 sequences) and truncates
+    at depth 3 ("sequence budget 40000 reached at depth 3"), so depth 3 cannot be
+    reported as "ran and found nothing".
+    """
     from ..assurance.certify import CertifyConfig, certify
 
     wanted = tuple(families)
     witnesses: list[str] = []
+    exhaustive = True
+    ran = False
+    truncations: list[str] = []
     for contract, (target, _report) in models.items():
+        # A surface with no operation cannot break an invariant. The certifier
+        # calls that an "empty alphabet" and reports it non-exhaustive, which on a
+        # real tree is true of every interface beside every implementation -- and
+        # treating it as a truncation made every claim on such a tree unsettled.
+        # It is a model with nothing to search, not a search that stopped.
+        try:
+            if not list(target.ops()):
+                continue
+        except Exception:  # noqa: BLE001 -- an unreadable target is a note, not a pass
+            exhaustive = False
+            truncations.append(f"{contract}: the model could not list its operations")
+            continue
         try:
             certificate = certify(target, CertifyConfig(max_depth=depth,
                                                         max_sequences=budget))
         except Exception:  # noqa: BLE001 -- a certifier that cannot run proves nothing
+            exhaustive = False
+            truncations.append(f"{contract}: the certifier could not run")
             continue
-        for witness in getattr(certificate, "witnesses", ()) or ():
-            invariant = str(getattr(witness, "invariant", "") or "")
+        ran = True
+        if not getattr(certificate, "exhaustive", False):
+            exhaustive = False
+            reason = str(getattr(certificate, "truncated_reason", "") or
+                         "the search did not complete its bound")
+            truncations.append(f"{contract}: {reason}")
+        for witness in getattr(certificate, "violations", ()) or ():
+            invariant = _field(witness, "invariant_id", "invariant")
             if any(family in invariant for family in wanted):
                 witnesses.append(f"{contract}: {invariant} broken by "
-                                 f"{getattr(witness, 'sequence', '')}")
-    return witnesses
+                                 f"{_sequence_text(witness)}")
+    if witnesses:
+        note = f"certified to depth {depth} (<= {budget} sequences)"
+    elif exhaustive and ran:
+        note = f"certified exhaustively to depth {depth} (<= {budget} sequences)"
+    else:
+        note = ("TRUNCATED: " + "; ".join(truncations[:2]) +
+                f" -- a bounded search that stopped, never a negative "
+                f"(depth {depth}, budget {budget})")
+    return witnesses, (exhaustive and ran), note
 
 
 def _scan_leads(root: Path, categories: Iterable[str]) -> list[str]:
@@ -367,6 +498,10 @@ def _model_for(claim: Claim, models: dict[str, Any]) -> str:
     stem = Path(claim.file).stem
     if stem in models:
         return stem
+    if "protocol" in models:
+        # The operator asked for the composition, so the composition is the model
+        # that speaks for a claim stated outside the source.
+        return "protocol"
     if len(models) == 1:
         return next(iter(models))
     if not models:
@@ -540,7 +675,7 @@ def _asymmetries(root: Path) -> list[str]:
 # --------------------------------------------------------------------------- #
 
 def audit(root: str | Path, *, docs: Iterable[str | Path] = (), depth: int = 2,
-          contract: str = "",
+          contract: str = "", protocol: bool = False,
           budget: int = 40000,
           control: str | Path | None = None) -> ClaimAudit:
     """Mine every claim, choose an instrument for each, and report the outcome."""
@@ -553,12 +688,26 @@ def audit(root: str | Path, *, docs: Iterable[str | Path] = (), depth: int = 2,
         else:
             notes.append(f"{contract}: the tree does not declare this contract, so "
                          "no engine could act on it")
+    composition = ""
+    if protocol:
+        # `--contract` roots the composition at that contract's link closure: two
+        # implementations of one interface (a vulnerable bank beside its guarded
+        # twin) make every link through that interface ambiguous, and an ambiguous
+        # link is never guessed -- so the whole-tree composition is weaker than
+        # the rooted one, not stronger. The composition is added *after* the
+        # filter, or the filter would discard the model the flag exists to build.
+        composed, composition = _composition(path, roots=(contract,) if contract else ())
+        if composed is not None:
+            models["protocol"] = (composed, None)
+        else:
+            notes.append(f"protocol: {composition}")
     if not models:
         return ClaimAudit(root=str(path), claims=tuple(claims), verdicts=tuple(
             ClaimVerdict(claim=c, verdict="NO_MODEL", instrument="none",
                          reason="the tree yielded no model, so nothing was tested")
             for c in claims), stack=stack, notes=tuple(notes))
 
+    truncated = False
     custody: list[str] | None = None
     asymmetries: list[str] | None = None
     verdicts: list[ClaimVerdict] = []
@@ -588,12 +737,13 @@ def audit(root: str | Path, *, docs: Iterable[str | Path] = (), depth: int = 2,
                     custody = _unguarded_value_movers(models)
                 evidence.extend(custody)
             elif instrument.name.startswith("model:"):
-                executed = True
                 families = instrument.name.split(":", 1)[1].split(",")
-                found = _certify_family(models, families, depth=depth, budget=budget)
+                found, ran, note = _certify_family(models, families,
+                                                   depth=depth, budget=budget)
+                executed = executed or ran
+                truncated = truncated or (not ran)
                 evidence.extend(found)
-                bound_parts.append(f"certified to depth {depth} "
-                                   f"(<= {budget} sequences)")
+                bound_parts.append(note)
             elif instrument.name == "manipulation":
                 priced, ran, note = _manipulation(claim, path, control)
                 executed = executed or ran
@@ -648,6 +798,13 @@ def audit(root: str | Path, *, docs: Iterable[str | Path] = (), depth: int = 2,
                 verdict, reason = "SUSPECT", (
                     "an executable instrument produced a priced lead that the "
                     "claim does not survive, but no control discriminates it")
+            elif truncated:
+                # A search that stopped at its budget cannot support the claim: an
+                # incomplete instrument outranks one that merely found nothing.
+                verdict, reason = "NO_LEAD", (
+                    "an executable instrument stopped at its bound, so the claim "
+                    "was not settled -- a truncated search is neither a witness "
+                    "nor a negative")
             elif executed:
                 verdict, reason = "HOLDS_IN_BOUND", (
                     "every executable instrument ran and found nothing")
@@ -661,6 +818,8 @@ def audit(root: str | Path, *, docs: Iterable[str | Path] = (), depth: int = 2,
                 bound="; ".join(bound_parts) or "bounded by the instruments listed",
                 reason=reason))
             continue
+    if composition:
+        notes.append(f"protocol: {composition}")
     return ClaimAudit(root=str(path), claims=tuple(claims),
                       verdicts=tuple(verdicts), stack=stack, notes=tuple(notes))
 

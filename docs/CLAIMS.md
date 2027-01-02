@@ -138,6 +138,64 @@ majority is the useful number: it is the backlog of claim kinds no instrument he
 can execute yet, and calling those "held" would have been the lie this repository
 exists to avoid.
 
+## The composition: a claim that spans two contracts
+
+A relation between two contracts — "the bank always holds enough of its token to
+cover every recorded balance" — cannot be expressed by a model of either one. With
+`--protocol` the audit composes the tree (`ingest.protocol.build_protocol`,
+`infer_links=True`) and certifies the composed target, and `--contract NAME` roots
+the composition at that contract's link closure.
+
+Rooting matters and is not cosmetic: two implementations of one interface (a
+vulnerable bank beside its guarded twin) make every link through that interface
+**ambiguous**, and an ambiguous link is never guessed, so the whole-tree
+composition is *weaker* than the rooted one. The composition is also added to the
+model set **after** the `--contract` filter, or the filter discards the very model
+the flag exists to build — which is what it did until the two were ordered
+correctly.
+
+Measured on `tests/fixtures/solvency` with `--protocol --contract VulnerableBank
+--depth 3 --budget 400000`:
+
+```
+BROKEN  CONSERVATION  tests/fixtures/claimed_safe/BACKING.md:3
+  -> protocol: VulnerableBank:solvency:balanceOf-SolvencyToken broken by
+     attacker:SolvencyToken.approve(spender=VulnerableBank, amount=1)
+     -> attacker:VulnerableBank.deposit(amount=1)
+     -> attacker:VulnerableBank.withdraw(amount=1)
+```
+
+Three defects were found by measuring this and each was a silent false clean:
+
+1. **The certifier was never selected for any claim.** `adapt._has_family` read
+   `spec.id`; `InvariantSpec` carries `inv_id`. The `AttributeError` was caught by
+   the tolerance `except`, so the family list was always empty and every claim read
+   "only static rules could look at this claim" over claims a certifier could have
+   tested.
+2. **A truncated search was reported as a clean one.** `_certify_family` ignored
+   the certificate's `exhaustive` flag, so a run that stopped at its sequence
+   budget counted as "ran and found nothing". On the live Ethos tree **105 claims
+   truncated at the 40,000-sequence budget** and 14 of them were reported
+   `HOLDS_IN_BOUND` on a search that had not finished. A truncation now outranks a
+   clean instrument and the bound says so.
+3. **Witnesses were dropped.** The certificate's `violations` are dicts keyed
+   `invariant_id`/`minimal_sequence`; reading `.invariant` off them returned `""`,
+   so the certifier could find a counterexample and the claim layer reported none.
+   The fixture's three-step witness was found at depth 3 (93,651 of 813,099
+   sequences) and discarded.
+
+One precision rule keeps the instrument usable on a real tree: a surface with **no
+operation** (an interface beside an implementation) is a model with nothing to
+search, not a search that stopped. The certifier calls its empty alphabet
+non-exhaustive, and treating that as a truncation made every claim on a real tree
+unsettled.
+
+Re-measured on the live Ethos tree (223 claims, default depth 2 / 40,000
+sequences): **23 `HOLDS_IN_BOUND` / 110 `NO_LEAD` / 86 `SUSPECT` / 4 `UNTESTABLE`**
+— and every `HOLDS_IN_BOUND` now names an exhaustive certification or a
+non-truncated instrument. Before the repairs the same tree reported 14 holds, of
+which all 14 rested on instruments that had either not run or not finished.
+
 ## Honest limits
 
 - The miner reads prose. A claim written in a way the vocabulary does not recognise

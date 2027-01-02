@@ -15574,6 +15574,7 @@ def cmd_claims(args: argparse.Namespace) -> int:
         result = audit(args.source, docs=args.docs, depth=args.depth,
                        budget=args.budget,
                        contract=getattr(args, "contract", "") or "",
+                       protocol=bool(getattr(args, "protocol", False)),
                        control=getattr(args, "control_source", "") or None)
     except Exception as exc:  # noqa: BLE001 -- an unreadable tree is a reason
         print(f"claims audit: {exc}", file=sys.stderr)
@@ -19223,6 +19224,10 @@ def build_parser() -> argparse.ArgumentParser:
                               help="certifier depth for modelled claims (default: 2)")
     claims_audit.add_argument("--budget", type=int, default=40000,
                               help="sequence budget for the certifier (default: 40000)")
+    claims_audit.add_argument("--protocol", action="store_true",
+                              help="compose the tree into one model, so a claim "
+                                   "about a relation between contracts can be "
+                                   "tested (bounded in contracts and in time)")
     claims_audit.add_argument("--contract", default="",
                               help="the contract a document's claim is about, when "
                                    "the tree declares more than one")

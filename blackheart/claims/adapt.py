@@ -56,11 +56,23 @@ class Instrument:
 
 
 def _has_family(target: Any, families: Iterable[str]) -> list[str]:
-    """The invariant families this model actually derives."""
+    """The invariant families this model actually derives.
+
+    ``InvariantSpec`` carries its identifier as ``inv_id``. Reading ``.id`` raised
+    ``AttributeError`` inside the ``except`` below for *every* model, so the
+    certifier instrument was never selected for any claim and the report read
+    "only static rules could look at this claim" over claims a certifier could
+    have tested. The identifier is read by name, the call is the only thing
+    tolerated to fail, and a spec with no identifier is skipped rather than
+    silently emptying the list.
+    """
     try:
-        ids = [str(spec.id) for spec in target.invariants()]
+        specs = list(target.invariants())
     except Exception:  # noqa: BLE001 -- a model that cannot answer has none
         return []
+    ids = [str(ident) for ident in
+           (getattr(spec, "inv_id", None) or getattr(spec, "id", None)
+            for spec in specs) if ident]
     found: list[str] = []
     for family in families:
         if any(f":{family}" in f" {spec}" or f" {family}:" in f" {spec}"
