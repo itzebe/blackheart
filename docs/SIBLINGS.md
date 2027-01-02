@@ -247,9 +247,13 @@ and Solidity and stays silent on all four guarded twins.
 
 What it does not do, and says so:
 
-- A guard expressed as a call into a helper (`if (!is_solvent(...))`) is not read
-  as a guard at all, so its twin's bare site is still reported. That errs toward
-  a lead, never toward a clean result.
+- A guard expressed as a call into a helper (`if (!is_solvent(...))`) cannot be
+  evaluated here, so the site is **not judged**: it is never reported as bare,
+  because calling an unreadable guard an absent one accuses a routine that is in
+  fact guarded. The count travels with the run as `unread_guards`, printed by
+  `blackheart siblings` and carried in `--json`. A conditional that compares
+  against a literal (`assert!(amount > 0)`) establishes nothing about
+  `amount >= fee`, and does not count.
 - A twin whose body diverged *and* whose name shares no word is not paired. The
   evidence is weak on both axes, and pairing there would be a guess.
 - A quantity spelled in unrelated words (`outstanding` for the same field as
@@ -260,4 +264,5 @@ What it does not do, and says so:
 Acceptance bar: `tests/test_arith_asymmetry.py`, which pins the four-language
 positive, the guarded twins, the loop-counter negative, the operand relation, the
 diverged-body family pairing, the wrong-quantity rejection, and one row per
-defect.
+defect, and the two sides of an unreadable guard: a helper call is counted and
+not accused, while a comparison against a literal is still reported.

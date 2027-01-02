@@ -242,3 +242,55 @@ public fun handle_liquidation(debt_amount: u64, debt_interest: u64): u64 {
     leads, _ = arith.find_asymmetries(units)
 
     assert leads == []
+
+
+def test_a_guard_written_as_a_helper_call_is_not_an_accusation() -> None:
+    """`if (!is_solvent(...))` establishes the ordering as a comparison does.
+
+    This reader cannot evaluate the call, so the site is UNKNOWN rather than
+    bare: an unreadable guard is not an absent one, and calling it absent would
+    accuse a routine that is in fact guarded.
+    """
+    source = """
+module probe::helper;
+public fun handle_repay(debt_amount: u64, debt_interest: u64): u64 {
+    if (!is_solvent(debt_amount, debt_interest)) { abort 0 };
+    debt_amount - debt_interest
+}
+public fun handle_liquidation(debt_amount: u64, debt_interest: u64): u64 {
+    if (debt_amount > debt_interest) { debt_amount - debt_interest } else { 0 }
+}
+fun is_solvent(a: u64, b: u64): bool { a > b }
+"""
+    units = clone_drift.extract_units("helper.move", source)
+
+    leads, _ = arith.find_asymmetries(units)
+
+    assert leads == []
+    # compared, not judged: the count travels so the gap is visible
+    assert arith.unread_guards(units) == 1
+
+
+def test_a_conditional_that_does_not_establish_the_ordering_is_still_bare() -> None:
+    """`assert!(debt_amount > 0)` says nothing about `debt_amount >= debt_interest`.
+
+    Reading any conditional as a guard would suppress the defect this check
+    exists to find, so a comparison against a literal is not the ordering.
+    """
+    source = """
+module probe::literal;
+public fun handle_repay(debt_amount: u64, debt_interest: u64): u64 {
+    assert!(debt_amount > 0);
+    debt_amount - debt_interest
+}
+public fun handle_liquidation(debt_amount: u64, debt_interest: u64): u64 {
+    if (debt_amount > debt_interest) { debt_amount - debt_interest } else { 0 }
+}
+"""
+    units = clone_drift.extract_units("literal.move", source)
+
+    leads, _ = arith.find_asymmetries(units)
+
+    assert len(leads) == 1
+    assert leads[0].name == "handle_repay"
+    assert arith.unread_guards(units) == 0
