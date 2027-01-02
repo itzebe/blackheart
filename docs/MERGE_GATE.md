@@ -19,14 +19,28 @@ and `git` transcript.
 
 A push to any branch other than `main` gives that branch a pull request: the
 first line of the head commit is the title, the rest is the body. A commit
-message containing `[no-pr]` keeps a branch out of the queue, `dependabot/*`
-opens its own, and a branch that already has a pull request is left alone.
+message containing `[no-pr]` keeps a branch out of the queue, and `dependabot/*`
+opens its own.
 
-**The run is started by name.** A pull request opened with `GITHUB_TOKEN` raises
-no `pull_request` event -- GitHub suppresses the events its own token causes --
-so `ci` would never run, the gate would wait forever, and the pull request would
-sit there looking healthy. `auto-pr` therefore dispatches the `ci` workflow on
-the branch, which is why `ci.yml` accepts `workflow_dispatch`.
+**Every push is gated, not only the one that opened the pull request.** A run
+started with `GITHUB_TOKEN` raises no `pull_request` event -- GitHub suppresses
+the events its own token causes -- so a run only exists when it is started by
+name, which is why `ci.yml` accepts `workflow_dispatch`. The dispatch is keyed to
+the **head commit**, so it happens for the opening *and* for every later push: a
+second push used to open nothing and start nothing, so its head waited for a run
+that would never exist. Measured on this repository, two pull requests sat
+"pending forever" until `gh workflow run ci --ref BRANCH` was typed by hand. A
+head that already has a run is left alone, so a re-run of `auto-pr` cannot spend
+the CI twice on one commit, and a dispatch that fails is a `REFUSE` -- a gate
+that cannot run must never read as a gate that passed.
+
+**A gate runs to the end of the file.** In `ci.yml` every gate after the install
+carries `if: !cancelled() && steps.install.outcome == 'success'`, so a red lint
+step no longer ends the job: mypy, the suite, differential, grounding, coverage
+and doctor still execute and still report. A single `Gate summary` step then
+writes every gate and its outcome to the job summary, and names the ones that
+failed. This was measured the hard way: nine merges landed while the workflow
+stopped at ruff, so six real test failures sat behind it unseen.
 
 ## Merge
 
@@ -47,6 +61,15 @@ A pull request merges itself when all of these hold:
 The gate fires on `pull_request` *and* on `workflow_run`. The second trigger is
 what makes a bot-opened pull request mergeable at all: no `pull_request` event
 is raised for it, so the gate learns about the finished run from `workflow_run`.
+
+**A refusal reaches the person who has to act on it.** The reason used to live
+only in the workflow log, so an instruction only a person can carry out -- "the
+pull request is a draft; mark it ready, and it merges itself" -- was invisible in
+the place that person looks. The gate now writes its `WAIT` or `REFUSE` reason as
+a comment on the pull request itself, once: a marker identifies the gate's own
+comment, because the sweep runs every ten minutes and a comment storm is its own
+defect. It is a comment and not an action on purpose -- marking a draft ready
+would override a signal its author set deliberately.
 
 Every workflow checks out the **default branch**, never the pull request head: a
 workflow holding a write token must not execute the tree it is deciding about.

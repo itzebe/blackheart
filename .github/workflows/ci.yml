@@ -20,14 +20,28 @@ jobs:
         with:
           python-version: "3.12"
       - name: Install
+        id: install
         run: python -m pip install -e ".[dev]"
+      # Every gate below runs even when an earlier one failed. A red lint step
+      # used to end this job, so mypy, the suite, differential, grounding,
+      # coverage and doctor were never executed -- nine merges landed on a tree
+      # where only the first gate had been measured. `!cancelled()` keeps a
+      # cancelled run cancelled; the install is a prerequisite, not a gate.
       - name: Lint (ruff)
+        id: lint
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: python -m ruff check blackheart
       - name: Type check (mypy)
+        id: types
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: python -m mypy blackheart
       - name: Unit tests
+        id: unit
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: python -m pytest tests/ -m "not slow" -q
       - name: Reviewer independence with every provider key stripped
+        id: reviewer
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: |
           # The reviewer model is optional. Strip every provider credential, then
           # prove: a same-model review is recorded SAME_MODEL and refused at
@@ -37,10 +51,16 @@ jobs:
           if env | grep -qE '^[A-Z0-9_]+_API_KEY='; then echo "a provider key survived the strip"; exit 1; fi
           python -m pytest tests/test_reviewer_optional.py -q
       - name: Differential (vulnerable breaks, guarded holds)
+        id: differential
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: python -m blackheart differential
       - name: Probe benchmark (bug classes; fails on any regression)
+        id: probe
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: python -m blackheart probe --bench
       - name: Engine compatibility gate refuses an unauthorised run
+        id: engine_gate
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: |
           # An engine run without a validated compatibility record must exit 2 and
           # must not start a stage. Exit 1 (a lead, no proof) would also be wrong.
@@ -55,6 +75,8 @@ jobs:
           grep -q "compatibility gate BLOCKED" hunt.out
           echo "hunt correctly refused to run without a compatibility record"
       - name: Grounding self-audit (no document cites a path, test or command that does not exist)
+        id: grounding
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: |
           # The documents an agent writes are the ones nobody audits. Every
           # backticked path, file:line, test and `blackheart <command>` in
@@ -62,16 +84,26 @@ jobs:
           # third-party tree is counted as unverifiable, not failed.
           python -m blackheart ground --self
       - name: Attack-class coverage gate (fails on any unmodelled category)
+        id: coverage
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: python -m blackheart coverage
       - name: Doctor (engine health; setup steps are warnings, not failures)
+        id: doctor
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: python -m blackheart doctor
       - name: Engine registry + toolchain manifest agree
+        id: registry
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: |
           python -c "from blackheart.engines import SOLIDITY_ENGINES as E; from blackheart.engines.toolchain import load_manifest as L; m=set(L()['engines']); assert set(E)==m, f'registry {set(E)} != manifest {m}'; print(f'{len(m)} engines pinned')"
       - name: Engine toolchain, dedup and adapter tests (no binaries needed)
+        id: engine_tests
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: |
           python -m pytest tests/test_engine_toolchain.py tests/test_engine_dedup.py                            tests/test_solidity_engines.py -q
       - name: Doctor reports honestly with no toolchain installed
+        id: bare_doctor
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: |
           # On a bare runner every engine must read MISSING and doctor must exit
           # non-zero -- it must never claim a tool it did not find.
@@ -79,6 +111,46 @@ jobs:
             echo "doctor passed on a bare runner: it is not verifying the toolchain"; exit 1
           fi
           echo "doctor correctly reported the toolchain as absent"
+
+      - name: Gate summary (every gate, pass or fail)
+        if: ${{ !cancelled() }}
+        env:
+          STEPS: ${{ toJSON(steps) }}
+        run: |
+          # One place that says which gates ran and which failed, so a red run is
+          # read in one screen instead of fourteen.
+          python - <<'PY'
+          import json, os
+          steps = json.loads(os.environ.get("STEPS", "{}"))
+          names = [
+              ("install", "Install"),
+              ("lint", "Lint (ruff)"),
+              ("types", "Type check (mypy)"),
+              ("unit", "Unit tests"),
+              ("reviewer", "Reviewer independence"),
+              ("differential", "Differential"),
+              ("probe", "Probe benchmark"),
+              ("engine_gate", "Engine compatibility gate"),
+              ("grounding", "Grounding self-audit"),
+              ("coverage", "Attack-class coverage"),
+              ("doctor", "Doctor"),
+              ("registry", "Engine registry vs manifest"),
+              ("engine_tests", "Engine toolchain/dedup/adapter tests"),
+              ("bare_doctor", "Doctor on a bare runner"),
+          ]
+          rows = ["| gate | outcome |", "| --- | --- |"]
+          failed = []
+          for step_id, label in names:
+              outcome = steps.get(step_id, {}).get("outcome", "skipped")
+              rows.append(f"| {label} | {outcome} |")
+              if outcome == "failure":
+                  failed.append(label)
+          report = "\n".join(rows)
+          print(report)
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as fh:
+              fh.write("### ci gates\n\n" + report + "\n")
+          print(f"\n{len(failed)} gate(s) failed: {', '.join(failed)}" if failed else "\nno gate failed")
+          PY
 
   poc-live:
     runs-on: ubuntu-latest

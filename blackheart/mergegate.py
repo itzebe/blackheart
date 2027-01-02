@@ -62,6 +62,8 @@ from typing import Callable, Optional, Sequence
 VETO_LABEL = "no-automerge"
 CI_WORKFLOW = "ci"
 DEFAULT_BRANCH = "main"
+# A comment carrying this marker is the gate's own; a second sweep must not add another.
+DECISION_MARKER = "<!-- blackheart-mergegate:decision -->"
 
 # How far back the rescue looks for the commit that broke the default branch.
 # A run concludes long after it started, so several changes can land behind the
@@ -510,6 +512,19 @@ class Gh:
         return str((payload or {}).get("commit", {}).get("message", ""))
 
     # -- writes -------------------------------------------------------------
+    def comment(self, number: int, body: str) -> Completed:
+        return self.call("pr", "comment", str(number), "--repo", self.repo, "--body", body)
+
+    def comments(self, number: int) -> list[str]:
+        """The pull request's own comment bodies, oldest first."""
+        return [
+            str(item.get("body") or "")
+            for item in self.json_list(
+                "pr", "view", str(number), "--repo", self.repo, "--json", "comments",
+                "--jq", ".comments",
+            )
+        ]
+
     def merge(self, number: int, head_sha: str) -> Completed:
         return self.call(
             "pr", "merge", str(number), "--repo", self.repo,
@@ -593,6 +608,26 @@ class Git:
         return self.call("push", "origin", f"{branch}:{branch}")
 
 
+def surface_decision(gh: Gh, pr: PullRequest, decision: Decision) -> bool:
+    """Tell the pull request why the gate is not merging it -- once, where a person looks.
+
+    The reason used to live only in the workflow log, so an instruction only a
+    person can act on ("the pull request is a draft; mark it ready") was invisible
+    in the place that person looks. Measured on this repository: a green pull
+    request waited while the answer sat in a log nobody had opened.
+
+    One comment per pull request, never one per sweep: the sweep runs every ten
+    minutes, and a comment storm is its own defect.
+    """
+    if decision.action not in (WAIT, REFUSE):
+        return False
+    for body in gh.comments(pr.number):
+        if DECISION_MARKER in body:
+            return False
+    gh.comment(pr.number, f"{DECISION_MARKER}\n**mergegate: {decision.action}** -- {decision.reason}")
+    return True
+
+
 def decide_and_merge(
     gh: Gh,
     *,
@@ -623,6 +658,8 @@ def decide_and_merge(
 
     decision = merge_decision(pr, run, changed_paths=gh.changed_paths(pr.number))
     if decision.action != MERGE:
+        if apply:
+            surface_decision(gh, pr, decision)
         return decision
     if not apply:
         return decision
@@ -707,7 +744,10 @@ def open_pull_request_for(
     existing = gh.pull_request_by_branch(branch)
     decision = open_pr_decision(branch=branch, existing=existing, message=message, base=base)
     if decision.action != OPEN:
-        return decision
+        return _gate_the_new_head(
+            gh, branch=branch, head_sha=head_sha, existing=existing,
+            decision=decision, dispatch_ci=dispatch_ci, apply=apply,
+        )
     if not apply:
         return decision
 
@@ -730,6 +770,43 @@ def open_pull_request_for(
     if dispatch_ci and gh.newest_run(head_sha) is None:
         gh.dispatch_ci(branch)
     return Decision(OPEN, f"opened a pull request for {branch} at {head_sha[:8]}")
+
+
+def _gate_the_new_head(
+    gh: Gh, *, branch: str, head_sha: str, existing: Optional[PullRequest],
+    decision: Decision, dispatch_ci: bool, apply: bool,
+) -> Decision:
+    """Start the run for a new head on a branch that already has its pull request.
+
+    A push made with the repository's own token raises no ``pull_request`` event
+    (GitHub suppresses the events its token causes), so the second and later
+    pushes to a branch waited for a run that would never exist. Measured on this
+    repository: two pull requests sat "pending forever" until
+    ``gh workflow run ci --ref BRANCH`` was typed by hand -- a silent stop, not a
+    gate, and exactly the human step this workflow exists to remove.
+
+    The dispatch is keyed to the head commit, so a head that already has a run is
+    left alone and re-running `auto-pr` cannot spend the CI twice on one commit.
+    An existing pull request is the only case that needs a run: a branch kept out
+    of the queue by ``[no-pr]`` costs nothing here.
+    """
+    if not (dispatch_ci and apply and existing is not None):
+        return decision
+    if gh.newest_run(head_sha) is not None:
+        return decision
+    started = gh.dispatch_ci(branch)
+    if not started.ok:
+        # The head will not be gated, so this is a refusal and not a note: a gate
+        # that cannot run must never read as a gate that passed.
+        return Decision(
+            REFUSE,
+            f"{decision.reason}; starting ci for the new head failed: "
+            f"{started.stderr.strip() or 'no output'}",
+        )
+    return Decision(
+        decision.action,
+        f"{decision.reason}; started ci for the new head {head_sha[:8]} by name",
+    )
 
 
 def rescue_main(
